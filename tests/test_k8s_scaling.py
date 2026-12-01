@@ -202,6 +202,8 @@ def test_kind_overlay_runs_prometheus():
     deployment = kind[("Deployment", "prometheus")]
     container = deployment["spec"]["template"]["spec"]["containers"][0]
     assert container["image"] == "prom/prometheus:v2.55.1"
+    assert deployment["spec"]["template"]["spec"]["serviceAccountName"] == "prometheus"
+    assert kind[("Role", "prometheus")]["rules"][0]["resources"] == ["pods"]
     assert kind[("Service", "prometheus")]["spec"]["ports"][0]["port"] == 9090
     config = kind[("ConfigMap", "prometheus-config")]["data"]["prometheus.yml"]
     assert "role: pod" in config

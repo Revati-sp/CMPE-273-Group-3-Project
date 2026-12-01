@@ -1,5 +1,7 @@
 # Jaeger all-in-one for the kind cluster. Traces stay in memory. Services
 # export OTLP HTTP to jaeger:4318. The UI is jaeger:16686.
+# The memory request is 32Mi because the kind node is already at its request
+# budget. Actual use is capped by the 512Mi limit.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,8 +48,8 @@ spec:
           periodSeconds: 10
         resources:
           requests:
-            cpu: 50m
-            memory: 128Mi
+            cpu: 20m
+            memory: 32Mi
           limits:
             cpu: 500m
             memory: 512Mi

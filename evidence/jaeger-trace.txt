@@ -1,0 +1,14 @@
+recorded_at 2026-12-01T06:29:47Z
+context kind-engagehub
+jaeger http://jaeger.engagehub.svc.cluster.local:16686
+
+service auth-service
+operation POST /login
+http_status 200
+duration_ms 71.48
+trace_id 4ab7755eb86002b27dd6ac7cb9fdf844
+span_count 5
+
+The gateway is nginx and does not export spans. This trace is the auth
+service handling one login after OTEL_ENDPOINT was set to
+http://jaeger:4318/v1/traces.

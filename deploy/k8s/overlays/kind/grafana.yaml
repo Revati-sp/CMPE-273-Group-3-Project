@@ -1,0 +1,97 @@
+# Grafana in the kind cluster. Dashboards and the Prometheus datasource are
+# mounted from ConfigMaps. Grafana writes its own database under /var/lib/grafana,
+# so that directory is an emptyDir and the dashboard files are mounted over
+# the dashboards subdirectory.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  labels: &labels
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: grafana
+        image: grafana/grafana:11.3.1
+        ports:
+        - name: http
+          containerPort: 3000
+        env:
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          value: engagehub-local-only
+        - name: GF_USERS_ALLOW_SIGN_UP
+          value: "false"
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: http
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 384Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/grafana
+        - name: dashboards
+          mountPath: /var/lib/grafana/dashboards
+          readOnly: true
+        - name: datasource
+          mountPath: /etc/grafana/provisioning/datasources
+          readOnly: true
+        - name: provider
+          mountPath: /etc/grafana/provisioning/dashboards
+          readOnly: true
+      volumes:
+      - name: data
+        emptyDir: {}
+      - name: dashboards
+        configMap:
+          name: grafana-dashboards
+      - name: datasource
+        configMap:
+          name: grafana-datasources
+      - name: provider
+        configMap:
+          name: grafana-dashboard-provider
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/component: observability
+spec:
+  selector:
+    app.kubernetes.io/name: grafana
+  ports:
+  - name: http
+    port: 3000
+    targetPort: http

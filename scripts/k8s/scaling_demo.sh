@@ -21,7 +21,7 @@ kubectl -n $NS port-forward svc/api-gateway 18080:8080 >/tmp/engagehub-gw.log 2>
 FORWARD=$!
 trap 'kill $FORWARD 2>/dev/null || true' EXIT
 sleep 3
-python scripts/load/load_test.py --customers 50 --duration 240 --kubectl-namespace $NS \
+python3 scripts/load/load_test.py --customers 50 --duration 240 --kubectl-namespace $NS \
   --report-json /tmp/engagehub-load.json > /tmp/engagehub-load.log 2>&1 &
 LOAD=$!
 

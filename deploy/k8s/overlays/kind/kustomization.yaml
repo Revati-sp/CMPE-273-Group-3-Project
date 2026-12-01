@@ -6,6 +6,9 @@ configMapGenerator:
 - name: postgres-init
   files:
   - init-databases.sql
+- name: prometheus-config
+  files:
+  - prometheus.yml
 generatorOptions:
   disableNameSuffixHash: true
 patches:
@@ -14,3 +17,4 @@ patches:
 resources:
 - ../../platform
 - infrastructure.yaml
+- prometheus.yaml

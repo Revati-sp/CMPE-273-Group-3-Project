@@ -213,6 +213,19 @@ def test_kind_overlay_runs_prometheus():
     assert "eh_chat" in kind[("ConfigMap", "postgres-init")]["data"]["init-databases.sql"]
 
 
+def test_kind_overlay_runs_jaeger_and_exports_traces():
+    kind = index(render(K8S / "overlays" / "kind"))
+    container = kind[("Deployment", "jaeger")]["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    ports = {item["name"]: item["port"] for item in kind[("Service", "jaeger")]["spec"]["ports"]}
+    config = kind[("ConfigMap", "engagehub-config")]["data"]
+    assert container["image"] == "jaegertracing/all-in-one:1.62.0"
+    assert env["COLLECTOR_OTLP_ENABLED"] == "true"
+    assert ports["otlp-http"] == 4318 and ports["ui"] == 16686
+    assert config["OTEL_ENABLED"] == "true"
+    assert config["OTEL_ENDPOINT"] == "http://jaeger:4318/v1/traces"
+
+
 def test_kind_overlay_runs_grafana():
     kind = index(render(K8S / "overlays" / "kind"))
     container = kind[("Deployment", "grafana")]["spec"]["template"]["spec"]["containers"][0]

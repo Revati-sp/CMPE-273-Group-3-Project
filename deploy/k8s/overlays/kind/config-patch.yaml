@@ -10,4 +10,5 @@ data:
   REDIS_NODES: redis:6379
   POSTGRES_HOST: postgres
   SEED_DEMO_DATA: 'true'
-  OTEL_ENABLED: 'false'
+  OTEL_ENABLED: 'true'
+  OTEL_ENDPOINT: http://jaeger:4318/v1/traces

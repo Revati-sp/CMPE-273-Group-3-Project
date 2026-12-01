@@ -25,4 +25,5 @@ resources:
 - infrastructure.yaml
 - prometheus.yaml
 - grafana.yaml
+- jaeger.yaml
 - ../../../grafana

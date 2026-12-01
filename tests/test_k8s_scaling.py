@@ -195,6 +195,19 @@ def test_kind_overlay_adds_single_node_infrastructure():
     kind = index(render(K8S / "overlays" / "kind"))
     for name in ("kafka", "redis", "postgres"):
         assert ("Service", name) in kind
+
+
+def test_kind_overlay_runs_prometheus():
+    kind = index(render(K8S / "overlays" / "kind"))
+    deployment = kind[("Deployment", "prometheus")]
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == "prom/prometheus:v2.55.1"
+    assert deployment["spec"]["template"]["spec"]["serviceAccountName"] == "prometheus"
+    assert kind[("Role", "prometheus")]["rules"][0]["resources"] == ["pods"]
+    assert kind[("Service", "prometheus")]["spec"]["ports"][0]["port"] == 9090
+    config = kind[("ConfigMap", "prometheus-config")]["data"]["prometheus.yml"]
+    assert "role: pod" in config
+    assert "prometheus_io_scrape" in config
     config = kind[("ConfigMap", "engagehub-config")]["data"]
     assert config["REDIS_MODE"] == "standalone" and config["KAFKA_REPLICATION_FACTOR"] == "1"
     assert "eh_chat" in kind[("ConfigMap", "postgres-init")]["data"]["init-databases.sql"]
@@ -211,6 +224,18 @@ def test_kind_overlay_runs_jaeger_and_exports_traces():
     assert ports["otlp-http"] == 4318 and ports["ui"] == 16686
     assert config["OTEL_ENABLED"] == "true"
     assert config["OTEL_ENDPOINT"] == "http://jaeger:4318/v1/traces"
+
+
+def test_kind_overlay_runs_grafana():
+    kind = index(render(K8S / "overlays" / "kind"))
+    container = kind[("Deployment", "grafana")]["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert container["image"] == "grafana/grafana:11.3.1"
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
+    assert kind[("Service", "grafana")]["spec"]["ports"][0]["port"] == 3000
+    dashboards = kind[("ConfigMap", "grafana-dashboards")]["data"]
+    assert {"engagehub-overview.json", "engagehub-scaling.json", "engagehub-session-recovery.json"} <= dashboards.keys()
+    assert "uid: prometheus" in kind[("ConfigMap", "grafana-datasources")]["data"]["datasources.yml"]
 
 
 def test_cloud_overlay_has_tls_registry_images_and_lag_scaling():

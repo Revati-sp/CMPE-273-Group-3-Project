@@ -9,6 +9,12 @@ configMapGenerator:
 - name: prometheus-config
   files:
   - prometheus.yml
+- name: grafana-datasources
+  files:
+  - datasources.yml=grafana-datasources.yml
+- name: grafana-dashboard-provider
+  files:
+  - dashboards.yml=grafana-dashboards.yml
 generatorOptions:
   disableNameSuffixHash: true
 patches:
@@ -18,3 +24,5 @@ resources:
 - ../../platform
 - infrastructure.yaml
 - prometheus.yaml
+- grafana.yaml
+- ../../../grafana

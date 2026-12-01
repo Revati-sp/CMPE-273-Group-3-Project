@@ -195,6 +195,17 @@ def test_kind_overlay_adds_single_node_infrastructure():
     kind = index(render(K8S / "overlays" / "kind"))
     for name in ("kafka", "redis", "postgres"):
         assert ("Service", name) in kind
+
+
+def test_kind_overlay_runs_prometheus():
+    kind = index(render(K8S / "overlays" / "kind"))
+    deployment = kind[("Deployment", "prometheus")]
+    container = deployment["spec"]["template"]["spec"]["containers"][0]
+    assert container["image"] == "prom/prometheus:v2.55.1"
+    assert kind[("Service", "prometheus")]["spec"]["ports"][0]["port"] == 9090
+    config = kind[("ConfigMap", "prometheus-config")]["data"]["prometheus.yml"]
+    assert "job_name: chat-service" in config
+    assert "kafka-exporter" not in config.split("scrape_configs:", 1)[-1]
     config = kind[("ConfigMap", "engagehub-config")]["data"]
     assert config["REDIS_MODE"] == "standalone" and config["KAFKA_REPLICATION_FACTOR"] == "1"
     assert "eh_chat" in kind[("ConfigMap", "postgres-init")]["data"]["init-databases.sql"]

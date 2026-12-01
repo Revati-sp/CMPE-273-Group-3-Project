@@ -43,7 +43,9 @@ if [ "${KEDA:-0}" = "1" ]; then
   kubectl -n engagehub get hpa -o name | grep '/va-' | xargs -r kubectl -n engagehub delete
   kubectl apply -f deploy/k8s/overlays/keda/scaledobjects.yaml -n engagehub
 else
-  kubectl apply -k "$OVERLAY"
+  # Apply, and recreate topics. Kind Kafka has no volume, and the provision
+  # Job is deleted an hour after it succeeds, so a restarted VM has an empty log.
+  scripts/k8s/reprovision_topics.sh
 fi
 kubectl -n engagehub rollout status deployment/chat-service --timeout=300s
 kubectl -n engagehub get pods

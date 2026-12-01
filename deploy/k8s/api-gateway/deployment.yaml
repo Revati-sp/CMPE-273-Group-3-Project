@@ -39,8 +39,11 @@ spec:
         - name: http
           containerPort: 8080
         env:
+        # ClusterIP of kube-dns, not its name. nginx resolves the resolver at
+        # startup, so a hostname here crash-loops the gateway until CoreDNS
+        # can resolve itself. 10.96.0.10 is the default Service CIDR address.
         - name: DNS_RESOLVER
-          value: kube-dns.kube-system.svc.cluster.local
+          value: 10.96.0.10
         - name: UPSTREAM_SUFFIX
           value: .engagehub.svc.cluster.local
         resources:

@@ -6,6 +6,9 @@ configMapGenerator:
 - name: postgres-init
   files:
   - init-databases.sql
+- name: prometheus-config
+  files:
+  - prometheus.yml
 - name: grafana-datasources
   files:
   - datasources.yml=grafana-datasources.yml
@@ -20,5 +23,6 @@ patches:
 resources:
 - ../../platform
 - infrastructure.yaml
+- prometheus.yaml
 - grafana.yaml
 - ../../../grafana

@@ -1,0 +1,244 @@
+# Scaling demo on kind-engagehub, 2026-11-30 23:16 PST. Exit 0.
+# 50 customers, error rate 0, reply p95 139 ms, duplicates shown 0, reconnect recovery p95 16 ms.
+# Product Advisor pods processed 2069 and 2021 tasks. Deleting one left the other running. The replacement stayed Pending: the node is out of memory requests.
+# HPA wanted 6 chat, orchestrator, and analytics pods. Only 2 of each were ready.
+# KEDA is not installed. Product Advisor stayed at 2 replicas for the scale-down window.
+# The script output follows.
+
+
+== 1-2. Cluster and EngageHub are up
+NAME                      STATUS   ROLES           AGE   VERSION
+engagehub-control-plane   Ready    control-plane   24h   v1.37.0
+NAME                      READY   UP-TO-DATE   AVAILABLE   AGE
+agent-orchestrator        2/6     6            2           24h
+analytics-service         2/6     6            2           24h
+api-gateway               2/2     2            2           24h
+audit-service             1/1     1            1           24h
+auth-service              2/2     2            2           24h
+chat-service              2/6     6            2           24h
+customer-service          1/1     1            1           24h
+frontend                  2/2     2            2           24h
+grafana                   1/1     1            1           3h9m
+human-agent-service       2/2     2            2           24h
+jaeger                    1/1     1            1           3h7m
+notification-service      2/2     2            2           24h
+order-service             2/2     2            2           24h
+postgres                  1/1     1            1           24h
+product-service           2/2     2            2           24h
+prometheus                1/1     1            1           3h14m
+redis                     1/1     1            1           24h
+session-service           2/2     2            2           24h
+tenant-service            1/1     1            1           24h
+va-billing                2/2     2            2           24h
+va-complaint-management   2/2     2            2           24h
+va-faq                    2/2     2            2           24h
+va-order-tracking         2/3     3            2           24h
+va-product-advisor        2/2     2            2           24h
+va-returns-refunds        2/2     2            2           24h
+va-supervisor             2/2     2            2           24h
+va-technical-support      2/2     2            2           24h
+
+== 3. Two replicas of every scaled service
+NAME                      READY   WANT
+agent-orchestrator        2       6
+analytics-service         2       6
+api-gateway               2       2
+audit-service             1       1
+auth-service              2       2
+chat-service              2       6
+customer-service          1       1
+frontend                  2       2
+grafana                   1       1
+human-agent-service       2       2
+jaeger                    1       1
+notification-service      2       2
+order-service             2       2
+postgres                  1       1
+product-service           2       2
+prometheus                1       1
+redis                     1       1
+session-service           2       2
+tenant-service            1       1
+va-billing                2       2
+va-complaint-management   2       2
+va-faq                    2       2
+va-order-tracking         2       3
+va-product-advisor        2       2
+va-returns-refunds        2       2
+va-supervisor             2       2
+va-technical-support      2       2
+NAME                      REFERENCE                            TARGETS                         MINPODS   MAXPODS   REPLICAS   AGE
+agent-orchestrator        Deployment/agent-orchestrator        cpu: 9%/70%, memory: 50%/80%    2         6         6          24h
+analytics-service         Deployment/analytics-service         cpu: 11%/70%, memory: 50%/80%   2         6         6          24h
+api-gateway               Deployment/api-gateway               cpu: 2%/70%, memory: 7%/80%     2         6         2          24h
+chat-service              Deployment/chat-service              cpu: 10%/70%, memory: 44%/80%   2         6         6          24h
+human-agent-service       Deployment/human-agent-service       cpu: 10%/70%, memory: 52%/80%   2         4         2          24h
+notification-service      Deployment/notification-service      cpu: 10%/70%, memory: 49%/80%   2         6         2          24h
+va-billing                Deployment/va-billing                cpu: 9%/70%, memory: 51%/80%    2         10        2          24h
+va-complaint-management   Deployment/va-complaint-management   cpu: 8%/70%, memory: 50%/80%    2         10        2          24h
+va-faq                    Deployment/va-faq                    cpu: 9%/70%, memory: 51%/80%    2         10        2          24h
+va-order-tracking         Deployment/va-order-tracking         cpu: 10%/70%, memory: 52%/80%   2         10        3          24h
+va-product-advisor        Deployment/va-product-advisor        cpu: 10%/70%, memory: 55%/80%   2         10        2          24h
+va-returns-refunds        Deployment/va-returns-refunds        cpu: 8%/70%, memory: 53%/80%    2         10        2          24h
+va-supervisor             Deployment/va-supervisor             cpu: 10%/70%, memory: 56%/80%   2         10        2          24h
+va-technical-support      Deployment/va-technical-support      cpu: 9%/70%, memory: 52%/80%    2         10        2          24h
+(KEDA not installed: agents scale on CPU and memory)
+
+== 4. Start the load test (50 customers) through the gateway
+
+== 5-6. Kafka lag rises; replicas are added (HPA/KEDA). Sampling for 90 s
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+  hpa va-billing replicas 2
+  hpa va-complaint-management replicas 2
+  hpa va-faq replicas 2
+  hpa va-order-tracking replicas 3
+  hpa va-product-advisor replicas 2
+  hpa va-returns-refunds replicas 2
+  hpa va-supervisor replicas 2
+  hpa va-technical-support replicas 2
+
+== 7. Tasks are spread across Product Advisor replicas
+  pod/va-product-advisor-5fbcb8b447-fkl4n processed 2069 tasks
+  pod/va-product-advisor-5fbcb8b447-swglx processed 2021 tasks
+
+== 8-9. Stop one virtual-agent pod; the others keep processing
+pod "va-product-advisor-5fbcb8b447-fkl4n" deleted from engagehub namespace
+NAME                                  READY   STATUS    RESTARTS     AGE
+va-product-advisor-5fbcb8b447-qv8zw   0/1     Pending   0            20s
+va-product-advisor-5fbcb8b447-swglx   1/1     Running   1 (4h ago)   24h
+
+== 10-14. Stop one Chat Service pod; customers reconnect and replay (see the load report)
+pod "chat-service-858c8cc9bc-2v64d" deleted from engagehub namespace
+
+== 15. Wait for the load test to finish
+{
+  "elapsed_s": 24.6,
+  "requests": 400,
+  "requests_per_second": 16.3,
+  "error_rate": 0.0,
+  "errors": {},
+  "server_ack_latency": {
+    "avg_ms": 7.3,
+    "p95_ms": 14.9,
+    "count": 225
+  },
+  "agent_reply_latency": {
+    "avg_ms": 77.9,
+    "p95_ms": 139.3,
+    "count": 225
+  },
+  "reconnects": 25,
+  "recovery_time": {
+    "avg_ms": 10.8,
+    "p95_ms": 16.1,
+    "count": 25
+  },
+  "duplicates_shown": 0,
+  "replies_by_scenario": {
+    "faq": 62,
+    "product": 71,
+    "order": 66,
+    "escalation": 26
+  },
+  "escalations_confirmed": 26,
+  "customers": 50,
+  "cluster": {
+    "replicas": {
+      "agent-orchestrator": 2,
+      "analytics-service": 2,
+      "api-gateway": 2,
+      "audit-service": 1,
+      "auth-service": 2,
+      "chat-service": 2,
+      "customer-service": 1,
+      "frontend": 2,
+      "grafana": 1,
+      "human-agent-service": 2,
+      "jaeger": 1,
+      "notification-service": 2,
+      "order-service": 2,
+      "postgres": 1,
+      "product-service": 2,
+      "prometheus": 1,
+      "redis": 1,
+      "session-service": 2,
+      "tenant-service": 1,
+      "va-billing": 2,
+      "va-complaint-management": 2,
+      "va-faq": 2,
+      "va-order-tracking": 2,
+      "va-product-advisor": 2,
+      "va-returns-refunds": 2,
+      "va-supervisor": 2,
+      "va-technical-support": 2
+    },
+    "hpa_desired": {
+      "agent-orchestrator": 6,
+      "analytics-service": 6,
+      "api-gateway": 2,
+      "chat-service": 6,
+      "human-agent-service": 2,
+      "notification-service": 2,
+      "va-billing": 2,
+      "va-complaint-management": 2,
+      "va-faq": 2,
+      "va-order-tracking": 3,
+      "va-product-advisor": 2,
+      "va-returns-refunds": 2,
+      "va-supervisor": 2,
+      "va-technical-support": 2
+    }
+  }
+}
+== 16. Replicas scale back down (HPA scale-down window is 5 minutes). Sampling for 6 minutes
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2
+   va-product-advisor 2

@@ -1,5 +1,7 @@
 // k6 version of the chat load test: k6 run -e GATEWAY=http://localhost:18080 scripts/load/k6-chat.js
-// Each virtual user registers, opens a conversation and chats on /ws (support chat).
+// Setup logs in once as the checked-in demo customers. Each virtual user opens a
+// conversation and chats on /ws. Registering 50 users at once is rejected by the
+// gateway, which allows 10 auth requests per second.
 import http from "k6/http";
 import ws from "k6/ws";
 import { check } from "k6";
@@ -28,13 +30,28 @@ export const options = {
   thresholds: { engagehub_errors: ["rate<0.05"], engagehub_reply_latency_ms: ["p(95)<5000"] },
 };
 
-export default function () {
-  const email = `k6-${__VU}-${__ITER}-${Date.now()}@acme.example`;
-  const reg = http.post(`${GATEWAY}/api/auth/register`, JSON.stringify(
-    { tenant_id: "acme", email, name: `k6 ${__VU}`, password: "load-test-password" }),
-    { headers: { "Content-Type": "application/json" } });
-  if (!check(reg, { registered: (r) => r.status === 201 })) { errors.add(1); return; }
-  const token = reg.json("access_token");
+const CUSTOMERS = [
+  { tenant_id: "acme", email: "dana@acme.example" },
+  { tenant_id: "acme", email: "vic@acme.example" },
+  { tenant_id: "globex", email: "sam@globex.example" },
+  { tenant_id: "globex", email: "val@globex.example" },
+];
+
+export function setup() {
+  const password = __ENV.DEMO_PASSWORD || "engagehub-demo";
+  return {
+    tokens: CUSTOMERS.map((user) => {
+      const res = http.post(`${GATEWAY}/api/auth/login`, JSON.stringify({
+        tenant_id: user.tenant_id, email: user.email, password,
+      }), { headers: { "Content-Type": "application/json" } });
+      if (res.status !== 200) throw new Error(`login ${user.email} returned ${res.status}`);
+      return res.json("access_token");
+    }),
+  };
+}
+
+export default function (data) {
+  const token = data.tokens[__VU % data.tokens.length];
   const conv = http.post(`${GATEWAY}/api/chat/conversations`, "{}",
     { headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` } });
   if (!check(conv, { conversation: (r) => r.status === 201 })) { errors.add(1); return; }

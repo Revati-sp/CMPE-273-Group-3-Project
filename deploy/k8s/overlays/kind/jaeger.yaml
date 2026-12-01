@@ -1,0 +1,75 @@
+# Jaeger all-in-one for the kind cluster. Traces stay in memory. Services
+# export OTLP HTTP to jaeger:4318. The UI is jaeger:16686.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  labels: &labels
+    app.kubernetes.io/name: jaeger
+    app.kubernetes.io/component: observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: jaeger
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: jaeger
+        image: jaegertracing/all-in-one:1.62.0
+        env:
+        - name: COLLECTOR_OTLP_ENABLED
+          value: "true"
+        - name: MEMORY_MAX_TRACES
+          value: "5000"
+        ports:
+        - name: otlp-http
+          containerPort: 4318
+        - name: ui
+          containerPort: 16686
+        readinessProbe:
+          httpGet:
+            path: /
+            port: ui
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /
+            port: ui
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            cpu: 500m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  labels:
+    app.kubernetes.io/name: jaeger
+    app.kubernetes.io/component: observability
+spec:
+  selector:
+    app.kubernetes.io/name: jaeger
+  ports:
+  - name: otlp-http
+    port: 4318
+    targetPort: otlp-http
+  - name: ui
+    port: 16686
+    targetPort: ui

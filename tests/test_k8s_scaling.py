@@ -200,6 +200,18 @@ def test_kind_overlay_adds_single_node_infrastructure():
     assert "eh_chat" in kind[("ConfigMap", "postgres-init")]["data"]["init-databases.sql"]
 
 
+def test_kind_overlay_runs_grafana():
+    kind = index(render(K8S / "overlays" / "kind"))
+    container = kind[("Deployment", "grafana")]["spec"]["template"]["spec"]["containers"][0]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert container["image"] == "grafana/grafana:11.3.1"
+    assert env["GF_AUTH_ANONYMOUS_ENABLED"] == "true"
+    assert kind[("Service", "grafana")]["spec"]["ports"][0]["port"] == 3000
+    dashboards = kind[("ConfigMap", "grafana-dashboards")]["data"]
+    assert {"engagehub-overview.json", "engagehub-scaling.json", "engagehub-session-recovery.json"} <= dashboards.keys()
+    assert "uid: prometheus" in kind[("ConfigMap", "grafana-datasources")]["data"]["datasources.yml"]
+
+
 def test_cloud_overlay_has_tls_registry_images_and_lag_scaling():
     cloud = index(render(K8S / "overlays" / "cloud"))
     ingress = cloud[("Ingress", "engagehub")]["spec"]

@@ -1,0 +1,82 @@
+recorded_at 2026-12-01T03:21:42Z
+context kind-engagehub
+gateway http://127.0.0.1:18080
+
+$ kubectl get nodes
+NAME                      STATUS   ROLES           AGE   VERSION
+engagehub-control-plane   Ready    control-plane   20h   v1.37.0
+
+$ kubectl -n engagehub get pods
+NAME                                      READY   STATUS      RESTARTS      AGE
+agent-orchestrator-55bf97f8d8-85r6x       1/1     Running     1 (11m ago)   20h
+agent-orchestrator-55bf97f8d8-ghvrz       1/1     Running     1 (11m ago)   20h
+analytics-service-766578988c-2r4vt        1/1     Running     0             33s
+analytics-service-766578988c-bm6rn        1/1     Running     0             33s
+api-gateway-869889785-j88k6               1/1     Running     0             5m9s
+api-gateway-869889785-z2ssq               1/1     Running     0             5m11s
+audit-service-8544bb68c8-m9ns5            1/1     Running     1 (11m ago)   20h
+auth-service-85c4b4946d-24j29             1/1     Running     1 (11m ago)   20h
+auth-service-85c4b4946d-slj7b             1/1     Running     1 (11m ago)   20h
+chat-service-858c8cc9bc-mtdwm             1/1     Running     0             44s
+chat-service-858c8cc9bc-vvsjj             1/1     Running     0             5m2s
+customer-service-66fdfbc7bd-zg5mb         1/1     Running     1 (11m ago)   20h
+frontend-669f48d6d7-9gwlz                 1/1     Running     1 (11m ago)   20h
+frontend-669f48d6d7-gmjpm                 1/1     Running     1 (11m ago)   20h
+human-agent-service-f48d86cf6-2885j       1/1     Running     1 (11m ago)   20h
+human-agent-service-f48d86cf6-6qkr4       1/1     Running     1 (11m ago)   20h
+kafka-0                                   1/1     Running     1 (11m ago)   20h
+kafka-topics-2jtps                        0/1     Completed   0             92s
+notification-service-55dd6659f5-kllbk     1/1     Running     1 (11m ago)   20h
+notification-service-55dd6659f5-r7hbz     1/1     Running     1 (11m ago)   20h
+order-service-76d95655bb-6gpfs            1/1     Running     1 (11m ago)   20h
+order-service-76d95655bb-dm75d            1/1     Running     1 (11m ago)   20h
+postgres-86db79fff9-csbsh                 1/1     Running     1 (11m ago)   20h
+product-service-84848754c8-89p84          1/1     Running     1 (11m ago)   20h
+product-service-84848754c8-cllp8          1/1     Running     1 (11m ago)   20h
+redis-5f7bfc7bb5-zl5vz                    1/1     Running     1 (11m ago)   20h
+session-service-6c7885b887-k8vll          1/1     Running     1 (11m ago)   20h
+session-service-6c7885b887-mqvmm          1/1     Running     1 (11m ago)   20h
+tenant-service-56c7fd6688-t7wq2           1/1     Running     1 (11m ago)   20h
+va-billing-dfcdd6889-pxm8v                1/1     Running     1 (11m ago)   20h
+va-billing-dfcdd6889-xsvrf                1/1     Running     1 (11m ago)   20h
+va-complaint-management-b8b48b767-246rs   1/1     Running     1 (11m ago)   20h
+va-complaint-management-b8b48b767-zw2ps   1/1     Running     1 (11m ago)   20h
+va-faq-d6cd977c5-p2qwk                    1/1     Running     1 (11m ago)   20h
+va-faq-d6cd977c5-zqzp2                    1/1     Running     1 (11m ago)   20h
+va-order-tracking-7f5b46c57-rlmjx         1/1     Running     1 (11m ago)   20h
+va-order-tracking-7f5b46c57-vc9xg         1/1     Running     1 (11m ago)   20h
+va-product-advisor-5fbcb8b447-fkl4n       1/1     Running     1 (11m ago)   20h
+va-product-advisor-5fbcb8b447-swglx       1/1     Running     1 (11m ago)   20h
+va-returns-refunds-c7c777d8f-gqvw9        1/1     Running     1 (11m ago)   20h
+va-returns-refunds-c7c777d8f-v98kd        1/1     Running     1 (11m ago)   20h
+va-supervisor-7b45f75c5c-phmfv            1/1     Running     1 (11m ago)   20h
+va-supervisor-7b45f75c5c-pls5s            1/1     Running     1 (11m ago)   20h
+va-technical-support-f7fddf7f7-9x22g      1/1     Running     1 (11m ago)   20h
+va-technical-support-f7fddf7f7-db8wk      1/1     Running     1 (11m ago)   20h
+ready_pods 44
+
+gateway_dns_resolver 10.96.0.10
+
+chat pod delete
+before chat-service-858c8cc9bc-mtdwm,chat-service-858c8cc9bc-vvsjj
+deleted chat-service-858c8cc9bc-mtdwm
+recovery_seconds 10
+after chat-service-858c8cc9bc-fcbz2 1/1,chat-service-858c8cc9bc-vvsjj 1/1
+gateway_health_after_delete 200
+
+tenant isolation
+dana_login 200
+dana_ORD-1001 200
+dana_ORD-2001 404
+own_order id=ORD-1001 status=delivered
+
+analytics scaled to 0
+deployment "analytics-service" successfully rolled out
+analytics_desired 0
+analytics_ready 0
+conversation_while_analytics_down 201
+Waiting for deployment "analytics-service" rollout to finish: 0 of 2 updated replicas are available...
+Waiting for deployment "analytics-service" rollout to finish: 1 of 2 updated replicas are available...
+deployment "analytics-service" successfully rolled out
+analytics_restored 2
+done

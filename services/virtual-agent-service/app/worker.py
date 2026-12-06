@@ -6,7 +6,8 @@ import asyncio
 import logging
 import time
 
-from engagehub_common.events import EventEnvelope, EventType, agent_response_event, derive_event_id, sender
+from engagehub_common.events import EventEnvelope, EventType, agent_response_event, derive_event_id, sender, utcnow
+from engagehub_common.handoff import build_handoff
 from engagehub_common.llm import LLMProvider
 from engagehub_common.messaging.bus import EventProducer, Record
 from engagehub_common.metrics import (
@@ -225,6 +226,24 @@ class AgentWorker:
             correlation_id=event.correlation_id,
         )
         sentiment = float(event.payload.get("sentiment") or 0.0)
+        handler = event.payload.get("agent") or "supervisor"
+        reason = event.payload.get("reason", "unspecified")
+        intent = event.payload.get("intent") or "unknown"
+        frustrated = sentiment <= -0.5
+        handoff = build_handoff(
+            tenant_id=event.tenant_id,
+            conversation_id=event.conversation_id or "",
+            customer_id=event.customer_id or "",
+            original_request=str(event.payload.get("text") or summary),
+            intent=intent,
+            virtual_agent=handler,
+            history_summary=summary,
+            sentiment=sentiment,
+            frustrated=frustrated,
+            reason=reason,
+            actions_attempted=[handler],
+            timestamp=utcnow().isoformat(),
+        )
         await self.producer.publish(
             ESCALATIONS,
             EventEnvelope(
@@ -237,14 +256,16 @@ class AgentWorker:
                 producer_service=self.service,
                 payload={
                     "summary": summary,
-                    "handler": event.payload.get("agent") or "supervisor",
-                    "frustrated": sentiment <= -0.5,
-                    "reason": event.payload.get("reason", "unspecified"),
+                    "handler": handler,
+                    "frustrated": frustrated,
+                    "reason": reason,
                     "priority": event.payload.get("priority") or 1,
-                    "intent": event.payload.get("intent") or "unknown",
+                    "intent": intent,
                     "sentiment": sentiment,
                     "language": event.payload.get("language") or (state.language if state else "en"),
                     "tier": event.payload.get("tier") or "standard",
+                    "handoff": handoff,
+                    "idempotency_key": f"handoff:{event.event_id}",
                 },
             ),
         )

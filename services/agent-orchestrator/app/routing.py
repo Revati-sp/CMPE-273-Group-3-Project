@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 from engagehub_common.llm import INTENT_TO_AGENT, Classification
 
-FRUSTRATED = -0.5
-MAX_NEGATIVE_MESSAGES = 2
-MAX_UNCERTAIN_MESSAGES = 2
+from app.escalation_rules import (
+    FRUSTRATED,
+    MAX_NEGATIVE_MESSAGES,
+    escalation_reason,
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,9 @@ def decide(
     negative_count: int,
     uncertain_count: int,
     live_workers: dict[str, int],
+    failure_count: int = 0,
+    dependency_unavailable: bool = False,
+    supervisor_requested: bool = False,
 ) -> RoutingDecision:
     c = classification
     priority = compute_priority(tier, c.sentiment, negative_count, c.sensitive_topic is not None)
@@ -45,16 +50,17 @@ def decide(
     def escalate(reason: str) -> RoutingDecision:
         return RoutingDecision(True, "supervisor", reason, priority)
 
-    if c.wants_human:
-        return escalate("customer_request")
-    if c.sensitive_topic:
-        return escalate(f"sensitive_topic:{c.sensitive_topic}")
-    if c.sentiment <= FRUSTRATED and tier == "vip":
-        return escalate("vip_frustrated")
-    if negative_count >= MAX_NEGATIVE_MESSAGES:
-        return escalate("repeated_frustration")
-    if c.intent == "unknown" and uncertain_count >= MAX_UNCERTAIN_MESSAGES:
-        return escalate("uncertainty")
+    reason = escalation_reason(
+        c,
+        tier=tier,
+        negative_count=negative_count,
+        uncertain_count=uncertain_count,
+        failure_count=failure_count,
+        dependency_unavailable=dependency_unavailable,
+        supervisor_requested=supervisor_requested,
+    )
+    if reason:
+        return escalate(reason)
 
     # One angry message goes to the complaint specialist first.
     intent = "complaint" if c.sentiment <= FRUSTRATED else c.intent

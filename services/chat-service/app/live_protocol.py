@@ -66,6 +66,7 @@ ERROR_TEXT = {
     "invalid_ack": "That sequence number has not been sent to this connection.",
     "superseded": "This conversation was opened by a newer connection for the same user.",
     "ownership_busy": "Another server still owns this conversation. Reconnect after retry_after_ms.",
+    "server_draining": "This server is shutting down and accepts no new sessions. Reconnect now.",
     "stale_owner": "This server no longer owns the conversation; the write was rejected. Reconnect to resume.",
 }
 
@@ -221,6 +222,7 @@ class LiveSession:
         self.tracker = None
         self.sent_before_claim: list[tuple[int, str]] = []
         self.replayed_count = 0
+        self.gateway_url = ""  # public gateway to reconnect through (PUBLIC_GATEWAY_URL), if configured
 
     # Server -> client
 
@@ -347,7 +349,15 @@ class LiveSession:
         """ChatCore closes a socket for these reasons; say why in a frame first, never silently."""
         try:
             if code == CLOSE_SERVICE_RESTART:
-                await self.send(self.envelope("reconnect", status="required", reason="server_restarting"))
+                why = "server_draining" if reason == "server_draining" else "server_restarting"
+                frame = self.envelope("reconnect", status="required", reason=why)
+                if self.gateway_url:
+                    frame["reconnect_url"] = (
+                        f"{self.gateway_url.rstrip('/').replace('http', 'ws', 1)}"
+                        f"/ws/{'agent' if self.sender_type == 'human_agent' else 'customer'}"
+                        f"/{self.tenant_id}/{self.conversation_id}"
+                    )
+                await self.send(frame)
             elif code == CLOSE_SUPERSEDED:
                 await self.error("superseded")
         except Exception:

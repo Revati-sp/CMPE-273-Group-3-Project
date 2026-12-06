@@ -1,7 +1,12 @@
-# Lets the load test and demo publish fake replies. Never enable this outside a test cluster.
+# Local kind cluster: Chat Service settings that differ from production.
+# - The demo publish endpoint is on, for the load test and demo. Never enable it outside a test cluster.
+# - Clients reach the gateway through `kubectl -n engagehub port-forward svc/api-gateway 18080:8080`.
+# - A shorter drain grace keeps `kubectl rollout restart` quick on a laptop.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: chat-service-config
 data:
   ENABLE_DEV_ENDPOINTS: 'true'
+  PUBLIC_GATEWAY_URL: http://localhost:18080
+  LIVE_DRAIN_GRACE_SECONDS: '2'

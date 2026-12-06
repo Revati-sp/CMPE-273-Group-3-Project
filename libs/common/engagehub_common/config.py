@@ -60,6 +60,11 @@ class ServiceSettings(BaseSettings):
     live_pending_buffer_max: int = 200
     # Ownership lease of a live conversation; renewed by the customer's activity (docs/session-handover.md)
     live_owner_lease_seconds: float = 15.0
+    # On drain (Kubernetes preStop), how long existing live connections keep working before they
+    # are handed off to another replica (app/live_drain.py). Must fit in the preStop pause.
+    live_drain_grace_seconds: float = 3.0
+    # Where clients reconnect: the public gateway, never a pod address. Sent in reconnect frames.
+    public_gateway_url: str = ""
 
     @field_validator("jwt_secret")
     @classmethod

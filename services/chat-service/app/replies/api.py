@@ -179,6 +179,9 @@ async def drain(request: Request) -> dict:
     if client not in ("127.0.0.1", "::1", "localhost", "testclient"):
         raise HTTPException(403, "forbidden")
     _hub(request).drain()
+    live = getattr(request.app.state, "live_connections", None)
+    if live is not None:
+        live.start_drain()  # live chat: no new sessions; hand off existing ones after a grace period
     return {"draining": True}
 
 

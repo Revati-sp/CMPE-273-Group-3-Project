@@ -168,6 +168,13 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
 
     bind_event_context(tenant_id=tenant_id, conversation_id=conversation_id)
     session = LiveSession(principal, tenant_id, conversation_id, websocket.send_json, websocket.close)
+    session.gateway_url = settings.public_gateway_url
+    live_connections = getattr(websocket.app.state, "live_connections", None)
+    if live_connections is not None and live_connections.draining:
+        # Terminating: take no new sessions. The client reconnects through the gateway,
+        # which now routes to another replica (this pod's readiness already fails).
+        await _reject(websocket, 1013, "server_draining", retryable=True)
+        return
     if isinstance(first, ReconnectFrame):
         session.lifecycle = "reconnect"
     hello = HelloFrame(
@@ -222,6 +229,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
 
     clean = False
     renewer = None
+    entry = None
     try:
         await finish_recovery(conn, session, tracker)
         LIVE_REPLAYED.inc(session.replayed_count)
@@ -234,6 +242,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
             LIVE_RECOVERY.observe(time.monotonic() - claimed_at)
         if tracker.owns_cursor:
             renewer = asyncio.create_task(renew_lease(tracker, session, conn), name="live-lease-renewal")
+        entry = live_connections.add(session, conn, tracker) if live_connections is not None else None
         while not conn.closed:
             text = await websocket.receive_text()
             await tracker.heartbeat()
@@ -248,7 +257,10 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
             renewer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await renewer
-        await tracker.disconnect(clean=clean)
+        if entry is not None:
+            live_connections.remove(entry)
+        if entry is None or not entry.handed_off:  # a hand-off has already persisted the session
+            await tracker.disconnect(clean=clean)
         await core.close_connection(conn, clean=clean)
 
 

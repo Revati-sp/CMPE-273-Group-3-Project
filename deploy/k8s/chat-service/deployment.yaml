@@ -1,7 +1,16 @@
-# Customer WebSockets. Any replica serves any conversation: state is in Redis (session snapshot,
-# cursor), Kafka (chat.session-state) and PostgreSQL (the message log). On shutdown the preStop
-# hook drains the pod (readiness fails), then SIGTERM sends server_draining and closes sockets
-# with 1012; clients reconnect to another replica, which claims the session and replays.
+# Chat Service: customer and agent WebSockets. Any replica serves any conversation: state is in
+# Redis (sessions, ownership lease, cursor), Kafka (chat.messages, chat.conversation-events, the
+# compacted session-state topics) and PostgreSQL (the message logs). No sticky sessions.
+#
+# Termination (docs/chat-k8s-deployment.md), within terminationGracePeriodSeconds (45):
+#   0 s  preStop: POST /internal/drain. Readiness fails, so the pod leaves the Service endpoints
+#        within one readiness period; new sessions are refused with server_draining (1013,
+#        retryable); existing connections keep working for LIVE_DRAIN_GRACE_SECONDS.
+#   3 s  Each live session is persisted (state reconnecting, lease released, snapshot published),
+#        the client is told to reconnect and the socket closes with 1012. Another replica claims
+#        the session at once and replays after the last acknowledgement.
+#  12 s  preStop ends; SIGTERM. uvicorn closes what is left (up to 15 s) and the lifespan shutdown
+#        hands off any remaining session the same way, then stops consumers and producers.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -12,6 +21,10 @@ metadata:
 spec:
   replicas: 2
   revisionHistoryLimit: 5
+  # A new pod must stay ready this long before the rollout continues, so a pod that fails
+  # right after starting does not take the next old pod with it.
+  minReadySeconds: 5
+  progressDeadlineSeconds: 300
   selector:
     matchLabels:
       app.kubernetes.io/name: chat-service
@@ -53,6 +66,38 @@ spec:
         - secretRef:
             name: engagehub-secrets
         env:
+        # Named explicitly (not only through envFrom), so a missing key stops the pod at start
+        # instead of falling back to a default address.
+        - name: KAFKA_BOOTSTRAP_SERVERS
+          valueFrom:
+            configMapKeyRef:
+              name: engagehub-config
+              key: KAFKA_BOOTSTRAP_SERVERS
+        - name: REDIS_MODE
+          valueFrom:
+            configMapKeyRef:
+              name: engagehub-config
+              key: REDIS_MODE
+        - name: REDIS_NODES
+          valueFrom:
+            configMapKeyRef:
+              name: engagehub-config
+              key: REDIS_NODES
+        - name: SESSION_GRPC_TARGET
+          valueFrom:
+            configMapKeyRef:
+              name: engagehub-config
+              key: SESSION_GRPC_TARGET
+        - name: PUBLIC_GATEWAY_URL
+          valueFrom:
+            configMapKeyRef:
+              name: chat-service-config
+              key: PUBLIC_GATEWAY_URL
+        - name: JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: engagehub-secrets
+              key: JWT_SECRET
         - name: POD_NAME
           valueFrom:
             fieldRef:
@@ -110,7 +155,7 @@ spec:
               - sh
               - -c
               - python -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8000/internal/drain',
-                method='POST'), timeout=2)" ; sleep 8
+                method='POST'), timeout=2)" ; sleep 12
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true

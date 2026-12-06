@@ -550,6 +550,7 @@ class LiveSessionTracker:
         self.generation = 0
         self.available = True
         self.superseded = False
+        self.released = False  # disconnected: no more heartbeats, which would renew a released lease
         self._last_heartbeat = 0.0
 
     @property
@@ -696,7 +697,11 @@ class LiveSessionTracker:
 
     async def heartbeat(self, *, force: bool = False) -> None:
         """Refresh at most once per heartbeat_interval, unless forced. Renews the owner's lease."""
-        if self.superseded or (not force and time.monotonic() - self._last_heartbeat < self.heartbeat_interval):
+        if (
+            self.superseded
+            or self.released
+            or (not force and time.monotonic() - self._last_heartbeat < self.heartbeat_interval)
+        ):
             return
         self._last_heartbeat = time.monotonic()
         try:
@@ -713,6 +718,7 @@ class LiveSessionTracker:
     async def disconnect(self, *, clean: bool) -> None:
         if self.superseded:
             return  # a newer connection owns the session; leave its state alone
+        self.released = True
         try:
             await self.store.disconnect(
                 self.tenant_id, self.conversation_id, role=self.role, connection_id=self.connection_id, clean=clean,

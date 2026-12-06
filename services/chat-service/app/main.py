@@ -35,6 +35,7 @@ from app.conversation_events import CONSUMER_GROUP, ConversationEventConsumer, C
 from app.core import ChatCore, ConnectionRejected
 from app.handover_log import HandoverLog
 from app.live_api import router as live_router
+from app.live_drain import LiveConnections
 from app.live_session import LiveSessionStore
 from app.live_snapshots import LiveSessionSnapshot, LiveSnapshotPublisher, LiveSnapshotTable
 from app.protocol import CLOSE_UNAUTHORIZED, HelloFrame
@@ -193,6 +194,9 @@ def setup_live_sessions(app: FastAPI, rt: Runtime) -> None:
         lease_seconds=settings.live_owner_lease_seconds,
     )
     app.state.handover_log = HandoverLog(rt.db)
+    app.state.live_connections = LiveConnections(settings.live_drain_grace_seconds)
+    # Before anything else closes: persist and hand off live sessions still open at SIGTERM.
+    rt.shutdown.insert(0, app.state.live_connections.shutdown)
     setup_kafka_replay(app, rt)
 
 

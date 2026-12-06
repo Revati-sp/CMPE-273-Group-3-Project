@@ -1,10 +1,26 @@
+# Chat Service settings that are not secrets. Platform-wide endpoints (Kafka, Redis Cluster,
+# PostgreSQL host, session-service) are in engagehub-config (deploy/k8s/base/configmap.yaml);
+# credentials are in the engagehub-secrets Secret, generated from a git-ignored secret.env.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: chat-service-config
 data:
+  # Clients always reconnect through the public gateway, never to a pod address.
+  PUBLIC_GATEWAY_URL: https://chat.example.com
   CURSOR_TTL_SECONDS: '604800'
   ENABLE_DEV_ENDPOINTS: 'false'
+  # Customer reply stream (/ws/customer/{conversation_id}): session snapshot lease.
   SESSION_SNAPSHOT_TTL_SECONDS: '86400'
   SESSION_LEASE_SECONDS: '15'
   SESSION_LEASE_RENEW_SECONDS: '5'
+  # Live chat (/ws/customer/{tenant}/{conversation}): ownership lease and fencing
+  # (docs/session-handover.md). The owner renews every min(heartbeat, lease / 3) seconds.
+  LIVE_OWNER_LEASE_SECONDS: '15'
+  LIVE_HEARTBEAT_SECONDS: '10'
+  LIVE_SESSION_TTL_SECONDS: '3600'
+  LIVE_SESSION_CLOSED_TTL_SECONDS: '300'
+  LIVE_PENDING_BUFFER_MAX: '200'
+  # On drain, existing live connections keep working this long before they are handed off.
+  # Must be shorter than the preStop pause in deployment.yaml.
+  LIVE_DRAIN_GRACE_SECONDS: '3'

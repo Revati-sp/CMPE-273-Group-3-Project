@@ -3,7 +3,10 @@ kind: PodDisruptionBudget
 metadata:
   name: chat-service
 spec:
+  # Voluntary disruptions (node drains, cluster upgrades) leave at least one replica serving.
   minAvailable: 1
+  # A pod that is not ready serves nobody: let it be evicted even when the budget is spent.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       app.kubernetes.io/name: chat-service

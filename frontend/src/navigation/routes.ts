@@ -62,9 +62,7 @@ export const ROUTES: AppRoute[] = [
     icon: "operations",
     section: "Platform",
     description: "Service health, Kafka consumers and replicas.",
-    status: "planned",
-    planned: ["Service health and readiness", "Kafka consumer lag and dead letters", "Chat Service replicas and their sessions"],
-    classic: [{ path: "/classic/admin", label: "Classic administration" }],
+    status: "available",
   },
   {
     path: "/session-recovery",

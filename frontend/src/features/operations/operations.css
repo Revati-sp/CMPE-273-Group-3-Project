@@ -1,0 +1,236 @@
+/* Feature layout for the operations dashboard and the session-recovery walkthrough. */
+
+.eh-ops-summary,
+.eh-ops-services,
+.eh-ops-charts {
+  display: grid;
+  gap: var(--eh-space-4);
+}
+
+.eh-ops-summary {
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+}
+
+.eh-ops-services,
+.eh-ops-charts {
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+}
+
+.eh-metric {
+  padding: var(--eh-space-4);
+  background: var(--eh-white);
+  border: 1px solid var(--eh-line);
+  border-radius: var(--eh-radius);
+  box-shadow: var(--eh-shadow-sm);
+}
+
+.eh-metric__value {
+  margin: 0;
+  font-size: var(--eh-text-xl);
+  font-weight: 700;
+  color: var(--eh-navy);
+}
+
+.eh-metric__label {
+  margin: var(--eh-space-1) 0;
+  font-size: var(--eh-text-sm);
+}
+
+.eh-metric__hint {
+  margin: var(--eh-space-2) 0 0;
+  color: var(--eh-slate);
+  font-size: var(--eh-text-xs);
+}
+
+.eh-source {
+  display: inline-block;
+  margin-right: var(--eh-space-2);
+  padding: 0 var(--eh-space-2);
+  border-radius: var(--eh-radius-pill);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.eh-source--live {
+  color: var(--eh-success);
+  background: var(--eh-success-bg);
+}
+
+.eh-source--sample {
+  color: var(--eh-demo);
+  background: var(--eh-demo-bg);
+}
+
+.eh-source--unavailable {
+  color: var(--eh-neutral);
+  background: var(--eh-neutral-bg);
+}
+
+.eh-health {
+  border-left: 4px solid var(--eh-neutral);
+}
+
+.eh-health--healthy {
+  border-left-color: var(--eh-success);
+}
+
+.eh-health--warning {
+  border-left-color: var(--eh-warning);
+}
+
+.eh-health--down {
+  border-left-color: var(--eh-danger);
+}
+
+.eh-health--unavailable {
+  border-left-color: var(--eh-slate-light);
+}
+
+.eh-chart {
+  padding: var(--eh-space-4);
+  background: var(--eh-white);
+  border: 1px solid var(--eh-line);
+  border-radius: var(--eh-radius);
+}
+
+.eh-chart__title {
+  margin: 0 0 var(--eh-space-1);
+  font-size: var(--eh-text-md);
+}
+
+.eh-chart__bars {
+  list-style: none;
+  margin: var(--eh-space-3) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-2);
+}
+
+.eh-chart__row {
+  display: grid;
+  grid-template-columns: 88px 1fr auto;
+  gap: var(--eh-space-2);
+  align-items: center;
+  font-size: var(--eh-text-sm);
+}
+
+.eh-meter-track {
+  height: 8px;
+  background: var(--eh-sand);
+  border-radius: var(--eh-radius-pill);
+  overflow: hidden;
+}
+
+.eh-meter {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: var(--eh-teal-500);
+  border-radius: var(--eh-radius-pill);
+}
+
+.eh-meter--healthy {
+  background: var(--eh-success);
+}
+
+.eh-meter--warning {
+  background: var(--eh-warning);
+}
+
+.eh-meter--down {
+  background: var(--eh-danger);
+}
+
+.eh-meter--unavailable {
+  background: var(--eh-slate-light);
+}
+
+.eh-chart__value {
+  font-variant-numeric: tabular-nums;
+  color: var(--eh-navy);
+}
+
+.eh-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.eh-timeline__item {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: var(--eh-space-3);
+  position: relative;
+  padding-bottom: var(--eh-space-4);
+}
+
+.eh-timeline__item:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 13px;
+  top: 28px;
+  bottom: 0;
+  width: 2px;
+  background: var(--eh-line);
+}
+
+.eh-timeline__marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--eh-sand);
+  color: var(--eh-slate);
+  font-size: var(--eh-text-xs);
+  font-weight: 700;
+}
+
+.eh-timeline__title {
+  margin: 2px 0 0;
+  font-weight: 700;
+}
+
+.eh-timeline__detail {
+  margin: var(--eh-space-1) 0 0;
+  color: var(--eh-slate);
+  font-size: var(--eh-text-sm);
+}
+
+.eh-timeline__item--done .eh-timeline__marker,
+.eh-timeline__item--current .eh-timeline__marker {
+  background: var(--eh-success);
+  color: #fff;
+}
+
+.eh-timeline__item--current .eh-timeline__title {
+  color: var(--eh-teal-700);
+}
+
+.eh-timeline__item--failed .eh-timeline__marker {
+  background: var(--eh-danger);
+  color: #fff;
+}
+
+.eh-timeline__item--failed .eh-timeline__title {
+  color: var(--eh-danger);
+}
+
+.eh-timeline__item--pending {
+  opacity: 0.55;
+}
+
+.eh-kv-pair {
+  display: contents;
+}
+
+.eh-ops-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--eh-space-2);
+}

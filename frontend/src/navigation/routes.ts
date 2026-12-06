@@ -86,8 +86,15 @@ export const ROUTES: AppRoute[] = [
     icon: "analytics",
     section: "Platform",
     description: "Conversation volume, resolution and satisfaction.",
-    status: "planned",
-    planned: ["Conversations and messages over time", "Resolution and escalation rates", "Customer ratings"],
+    status: "available",
+  },
+  {
+    path: "/demo",
+    label: "Demo",
+    icon: "layers",
+    section: "Platform",
+    description: "Scripted controls for the live demonstration.",
+    status: "available",
   },
 ];
 

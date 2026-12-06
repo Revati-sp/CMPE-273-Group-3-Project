@@ -223,6 +223,10 @@ class LiveSession:
         self.sent_before_claim: list[tuple[int, str]] = []
         self.replayed_count = 0
         self.gateway_url = ""  # public gateway to reconnect through (PUBLIC_GATEWAY_URL), if configured
+        # Several tasks may decide to close the same socket at once (the lease renewer and the
+        # message handler can both notice that this pod was fenced). Only the first one closes it;
+        # after that nothing more is sent, since sending on a closed socket raises.
+        self.socket_closed = False
 
     # Server -> client
 
@@ -231,7 +235,15 @@ class LiveSession:
                 "timestamp": now_iso(), **fields}  # fmt: skip
 
     async def send(self, frame: dict) -> None:
+        if self.socket_closed:
+            return
         await self._send_json(frame)
+
+    async def _close_once(self, code: int, reason: str) -> None:
+        if self.socket_closed:
+            return
+        self.socket_closed = True
+        await self._close_socket(code=code, reason=reason)
 
     async def error(self, code: str, detail: str = "", *, client_message_id=None, retryable=False) -> None:
         self.errors_seen += 1
@@ -347,6 +359,8 @@ class LiveSession:
 
     async def close(self, code: int, reason: str = "") -> None:
         """ChatCore closes a socket for these reasons; say why in a frame first, never silently."""
+        if self.socket_closed:
+            return
         try:
             if code == CLOSE_SERVICE_RESTART:
                 why = "server_draining" if reason == "server_draining" else "server_restarting"
@@ -362,16 +376,18 @@ class LiveSession:
                 await self.error("superseded")
         except Exception:
             log.debug("could not send the close reason", exc_info=True)
-        await self._close_socket(code=code, reason=reason)
+        await self._close_once(code, reason)
 
     async def reject_stale(self, conn, *, client_message_id=None) -> None:
         """This pod lost ownership (fenced by a newer generation): refuse the write and close."""
         conn.closed = True
+        if self.socket_closed:
+            return
         try:
             await self.error("stale_owner", client_message_id=client_message_id, retryable=True)
         except Exception:
             log.debug("could not send the close reason", exc_info=True)
-        await self._close_socket(code=CLOSE_SUPERSEDED, reason="stale_owner")
+        await self._close_once(CLOSE_SUPERSEDED, "stale_owner")
 
     # Client -> server
 

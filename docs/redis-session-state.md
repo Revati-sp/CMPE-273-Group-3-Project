@@ -24,8 +24,10 @@ Used by `/ws/customer/{tenant_id}/{conversation_id}` and `/ws/agent/{tenant_id}/
 | Field | Meaning |
 |---|---|
 | `tenant_id`, `conversation_id` | Identity |
-| `state` | `active`, `reconnecting`, `handing_over` or `closed` (below) |
-| `owner_pod`, `owner_generation`, `previous_owner_pod` | The pod holding the customer's connection; a counter incremented by each customer connection (the fencing token); the pod before it |
+| `state` | `active`, `reconnecting`, `handover_started`, `handover_completed`, `recovery_failed` or `closed` (below) |
+| `owner_pod`, `owner_generation`, `previous_owner_pod` | The pod holding the customer's connection; a counter incremented by each customer claim (the fencing token); the pod before it |
+| `owner_lease_expires_at` | Unix time the owner's lease ends; 0 when released ([handover](session-handover.md)) |
+| `handover_from_pod`, `handover_to_pod`, `handover_from_generation`, `handover_to_generation`, `handover_reason`, `handover_started_at`, `handover_completed_at`, `handover_error` | The latest handover |
 | `customer_state`, `customer_id`, `customer_connection_id`, `customer_pod` | `connected` or `disconnected`, and which connection and pod |
 | `agent_state`, `agent_id`, `agent_connection_id`, `agent_pod` | The same for the support agent |
 | `last_delivered_sequence` | Highest sequence sent to the customer |
@@ -35,17 +37,9 @@ Used by `/ws/customer/{tenant_id}/{conversation_id}` and `/ws/agent/{tenant_id}/
 
 ### States
 
-```text
-            customer connects                 replay finished
-  (none) ────────────────────► active ◄──────────────────────── handing_over
-                                 │  ▲                                ▲
-          customer socket drops  │  │ reconnect, same pod,           │ reconnect to a
-          unexpectedly           ▼  │ replay finished                │ different pod
-                             reconnecting ───────────────────────────┘
-  any state ── conversation resolved ──► closed   (keys expire after LIVE_SESSION_CLOSED_TTL_SECONDS)
-```
+`active`, `reconnecting`, `handover_started`, `handover_completed`, `recovery_failed` and `closed`. The state machine, the lease and the fencing rules are in [session-handover.md](session-handover.md).
 
-A clean customer close (WebSocket code 1000 or 1001) marks the customer `disconnected` but leaves the state unchanged.
+A clean customer close (WebSocket code 1000 or 1001) marks the customer `disconnected` and releases the lease but leaves the state unchanged.
 
 ### Operations
 
@@ -53,14 +47,16 @@ Each is one Lua script over the three keys, so it is atomic. Each also refreshes
 
 | Operation | Effect |
 |---|---|
-| `claim` | Creates the session if needed. A customer connection takes ownership: `owner_generation + 1`, records the pod and connection, and sets `handing_over` if another pod owned it. An agent connection only records the agent. |
-| `activate(generation)` | After the replay: `handing_over` or `reconnecting` becomes `active`. Refused for an old generation. |
+| `claim` | Creates the session if needed. A customer connection asks for ownership: refused as `busy` while another pod holds a live lease; otherwise `owner_generation + 1`, a new lease, the pod and connection recorded, and `handover_started` if another pod owned it. An agent connection only records the agent. |
+| `complete(generation)` | After the replay: `handover_started` becomes `handover_completed`; `reconnecting` and `recovery_failed` become `active`. Refused for an old generation. (`activate` is the earlier name.) |
+| `fail(generation, error)` | Recovery failed: `recovery_failed`, the error stored, the lease released. |
+| `verify(generation)` | `ok` if the generation still owns the conversation, else `stale`, `closed` or `missing`. Checked before every customer write. |
 | `record_delivered(generation, seq, message_id)` | Adds the ID to `unacked` (unless already acknowledged) and raises `last_delivered_sequence`. Refused for an old generation. |
 | `acknowledge(generation, seq)` | Moves the cursor forward only. An ack at or below the cursor is `duplicate`; one above `last_delivered_sequence` is `beyond`; both change nothing. Otherwise removes acknowledged IDs from `unacked` and acknowledged frames from `pending`. Refused for an old generation (`stale`). |
 | `buffer(seq, frame)` | Appends to `pending`, keeping the newest `LIVE_PENDING_BUFFER_MAX`. Skipped if already acknowledged. |
 | `drain` | Returns and empties `pending`. On reconnect, frames the replay did not already resend are sent. |
-| `heartbeat(role, connection)` | Updates `last_heartbeat`. Reports `stale` if a newer connection replaced this one. |
-| `disconnect(role, connection, clean)` | Marks the participant disconnected; an unexpected customer drop sets `reconnecting`. Ignored for a replaced connection. |
+| `heartbeat(role, connection, generation)` | Updates `last_heartbeat`; for the owner, renews the lease. Reports `stale` if a newer connection or generation replaced this one. |
+| `disconnect(role, connection, clean, generation)` | Marks the participant disconnected; the owner releases its lease, and an unexpected customer drop sets `reconnecting`. Ignored for a replaced connection. |
 | `close` | `closed`, with the shorter TTL. |
 | `get` | Session lookup, for example after a reconnect: the hash, the unacknowledged IDs and the buffer length. `None` if missing or expired. |
 

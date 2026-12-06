@@ -114,6 +114,8 @@ Invalid frames get an `error` and the connection stays open:
 | `not_assigned`, `read_only`, `conversation_resolved` | Not allowed to send in this conversation now | No |
 | `temporarily_unavailable` (`retryable: true`) | The message was not stored | Resend with the same `client_message_id` |
 | `superseded` | The same user opened a newer connection | No (the newer one is active) |
+| `ownership_busy` | Another pod still holds the conversation's lease; includes `retry_after_ms` and `owner_pod` | Yes, after `retry_after_ms` |
+| `stale_owner` | This pod lost ownership to a newer generation; the frame was not committed | Yes: reconnect, then resend with the same `client_message_id` |
 
 A bad first frame is answered with an `error`, then the socket is closed:
 
@@ -123,10 +125,10 @@ A bad first frame is answered with an `error`, then the socket is closed:
 | `4401` | Missing or invalid token |
 | `4403` | Token's tenant differs from the URL, or the role does not fit the endpoint |
 | `4404` | Conversation does not exist or belongs to another customer |
-| `4409` | Superseded by a newer connection of the same user |
+| `4409` | Superseded by a newer connection of the same user, or `stale_owner` |
 | `1012` | Server restarting: reconnect |
-| `1013` | Session store temporarily unavailable: reconnect after a short wait |
+| `1013` | Session store temporarily unavailable, or `ownership_busy`: reconnect after a short wait |
 
-Session state for each conversation (owner pod, connection states, delivery and acknowledgement cursor, buffered frames) is kept in Redis; see [redis-session-state.md](redis-session-state.md).
+Session state for each conversation (owner pod, connection states, delivery and acknowledgement cursor, buffered frames) is kept in Redis; see [redis-session-state.md](redis-session-state.md). Ownership handover between pods, and the `ownership_busy` and `stale_owner` errors, are described in [session-handover.md](session-handover.md).
 
 Assignment changes (an agent joining or a transfer) are not separate frame types. They arrive as `system` messages in the conversation, such as "Alice Morgan has joined the conversation."

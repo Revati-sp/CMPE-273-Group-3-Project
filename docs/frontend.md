@@ -124,8 +124,8 @@ export function HumanAgentPage() {
 | `/customer-chat` | Customer chat (below) | Available |
 | `/agent-routing` | Virtual-agent routing dashboard ([frontend-agent-console.md](frontend-agent-console.md)) | Available |
 | `/human-agent` | Human-agent escalation console ([frontend-agent-console.md](frontend-agent-console.md)) | Available |
-| `/operations` | Operations | Placeholder (links to the classic administration screen) |
-| `/session-recovery` | Session recovery | Placeholder (links to the classic reply-stream replay demo) |
+| `/operations` | Operations dashboard ([frontend-operations-recovery.md](frontend-operations-recovery.md)) | Available |
+| `/session-recovery` | Session recovery walkthrough ([frontend-operations-recovery.md](frontend-operations-recovery.md)) | Available |
 | `/architecture` | Architecture | Placeholder |
 | `/analytics` | Analytics | Placeholder |
 | `/classic/support`, `/classic/replay-demo`, `/classic/agent`, `/classic/admin` | The screens from before the shell, unchanged | Real backend only |

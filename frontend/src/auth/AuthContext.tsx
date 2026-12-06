@@ -1,0 +1,122 @@
+/**
+ * Who is signed in, and whether the app runs against the real backend or in demo mode.
+ *
+ * Real sessions come from POST /api/auth/login (src/views/Login.tsx) and are kept in
+ * sessionStorage, as before. Demo mode needs no backend: it signs in a fictional customer and
+ * every page that would talk to the backend uses clearly labelled simulated data instead.
+ */
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { api, type Session, type Tenant } from "../api";
+
+const STORAGE_KEY = "engagehub.session";
+
+export const DEMO_TENANTS: Tenant[] = [
+  { id: "acme", name: "Acme Outdoor", description: "Outdoor gear (demo data)", brand_color: "#0f766e" },
+  { id: "globex", name: "Globex Electronics", description: "Consumer electronics (demo data)", brand_color: "#0f766e" },
+];
+
+export interface AuthState {
+  session: Session | null;
+  /** True when no backend is used: data on screen is simulated. */
+  demo: boolean;
+  tenants: Tenant[];
+  tenant: Tenant | null;
+  login(session: Session): void;
+  logout(): void;
+  startDemo(tenantId?: string): void;
+  /** Demo mode only: switch tenant without signing in again. */
+  switchDemoTenant(tenantId: string): void;
+  /** Tenant to preselect on the sign-in form (after switching tenants). */
+  preferredTenant: string;
+  setPreferredTenant(tenantId: string): void;
+}
+
+const AuthContext = createContext<AuthState | null>(null);
+
+interface Stored {
+  session: Session;
+  demo: boolean;
+}
+
+function load(): Stored | null {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null");
+    if (!raw) return null;
+    return "session" in raw ? raw : { session: raw, demo: false }; // older builds stored the session alone
+  } catch {
+    return null;
+  }
+}
+
+function save(value: Stored | null) {
+  try {
+    if (value) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value));
+    else sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Storage is optional: the session then lasts until the page reloads.
+  }
+}
+
+export function demoSession(tenantId = "acme"): Session {
+  const tenant = DEMO_TENANTS.find((t) => t.id === tenantId) ?? DEMO_TENANTS[0];
+  return {
+    token: "",
+    user: { id: `demo-customer-${tenant.id}`, tenant_id: tenant.id, email: `dana@${tenant.id}.example`, name: "Dana Whitfield", role: "customer" },
+  };
+}
+
+export function AuthProvider({ children, initial }: { children: ReactNode; initial?: Stored | null }) {
+  const [state, setState] = useState<Stored | null>(() => (initial === undefined ? load() : initial));
+  const [tenants, setTenants] = useState<Tenant[]>([]);
+  const [preferredTenant, setPreferredTenant] = useState("");
+  const demo = state?.demo ?? false;
+
+  useEffect(() => {
+    if (demo) {
+      setTenants(DEMO_TENANTS);
+      return;
+    }
+    let cancelled = false;
+    api<Tenant[]>("tenant/tenants")
+      .then((list) => !cancelled && setTenants(list))
+      .catch(() => !cancelled && setTenants([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [demo]);
+
+  const login = useCallback((session: Session) => {
+    const next = { session, demo: false };
+    save(next);
+    setState(next);
+  }, []);
+  const logout = useCallback(() => {
+    save(null);
+    setState(null);
+  }, []);
+  const startDemo = useCallback((tenantId?: string) => {
+    const next = { session: demoSession(tenantId), demo: true };
+    save(next);
+    setState(next);
+  }, []);
+  const switchDemoTenant = useCallback((tenantId: string) => {
+    const next = { session: demoSession(tenantId), demo: true };
+    save(next);
+    setState(next);
+  }, []);
+
+  const value = useMemo<AuthState>(() => {
+    const session = state?.session ?? null;
+    const known = tenants.find((t) => t.id === session?.user.tenant_id);
+    const tenant = session ? known ?? { id: session.user.tenant_id, name: session.user.tenant_id, description: "", brand_color: "" } : null;
+    return { session, demo, tenants, tenant, login, logout, startDemo, switchDemoTenant, preferredTenant, setPreferredTenant };
+  }, [state, demo, tenants, login, logout, startDemo, switchDemoTenant, preferredTenant]);
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+}
+
+export function useAuth(): AuthState {
+  const value = useContext(AuthContext);
+  if (!value) throw new Error("useAuth must be used inside <AuthProvider>");
+  return value;
+}

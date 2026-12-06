@@ -1,0 +1,71 @@
+/*
+ * EngageHub design tokens. Every colour, radius, shadow and spacing value used by the
+ * design system comes from here (docs/frontend.md). Names are prefixed --eh- so they never
+ * collide with the classic views' stylesheet (src/styles.css).
+ */
+:root {
+  /* Brand */
+  --eh-teal-900: #0b4f4a;
+  --eh-teal-700: #0f766e; /* deep teal blue: primary actions, active navigation */
+  --eh-teal-500: #14b8a6; /* light teal: accents, focus, progress */
+  --eh-teal-100: #ccfbf1; /* teal tint: selected rows, info backgrounds */
+  --eh-teal-50: #effcf9;
+
+  /* Surfaces */
+  --eh-cream: #fffdf7; /* soft cream: page background */
+  --eh-white: #fffefa; /* warm white: cards and panels */
+  --eh-sand: #f4f1e8; /* subtle dividers and hover backgrounds */
+  --eh-line: #e6e2d6;
+
+  /* Text */
+  --eh-navy: #12343b; /* dark navy: headings and body text */
+  --eh-slate: #64748b; /* secondary text */
+  --eh-slate-light: #94a3b8;
+
+  /* Feedback (all pass WCAG AA on their background) */
+  --eh-success: #047857;
+  --eh-success-bg: #d1fae5;
+  --eh-warning: #92400e;
+  --eh-warning-bg: #fef3c7;
+  --eh-danger: #b42318;
+  --eh-danger-bg: #fee4e2;
+  --eh-info: #0f766e;
+  --eh-info-bg: #ccfbf1;
+  --eh-neutral: #475569;
+  --eh-neutral-bg: #eef2f6;
+  --eh-demo: #7c2d12;
+  --eh-demo-bg: #ffedd5;
+
+  /* Shape and depth */
+  --eh-radius-sm: 8px;
+  --eh-radius: 12px;
+  --eh-radius-lg: 18px;
+  --eh-radius-pill: 999px;
+  --eh-shadow-sm: 0 1px 2px rgba(18, 52, 59, 0.06);
+  --eh-shadow: 0 1px 3px rgba(18, 52, 59, 0.06), 0 6px 16px rgba(18, 52, 59, 0.06);
+  --eh-shadow-lg: 0 12px 40px rgba(18, 52, 59, 0.18);
+
+  /* Spacing scale */
+  --eh-space-1: 4px;
+  --eh-space-2: 8px;
+  --eh-space-3: 12px;
+  --eh-space-4: 16px;
+  --eh-space-5: 24px;
+  --eh-space-6: 32px;
+  --eh-space-7: 48px;
+
+  /* Typography */
+  --eh-font: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --eh-font-mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+  --eh-text-xs: 12px;
+  --eh-text-sm: 13px;
+  --eh-text: 14px;
+  --eh-text-md: 16px;
+  --eh-text-lg: 20px;
+  --eh-text-xl: 26px;
+
+  /* Layout */
+  --eh-sidebar-width: 248px;
+  --eh-topbar-height: 64px;
+  --eh-focus-ring: 0 0 0 3px rgba(20, 184, 166, 0.45);
+}

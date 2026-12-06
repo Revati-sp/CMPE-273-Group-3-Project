@@ -1,72 +1,52 @@
-import { useEffect, useState } from "react";
-import { api, type Session, type Tenant } from "./api";
-import { AdminView } from "./views/AdminView";
-import { AgentView } from "./views/AgentView";
-import { CustomerView } from "./views/CustomerView";
+import type { ReactNode } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { AuthProvider, useAuth } from "./auth/AuthContext";
+import { PlaceholderPage } from "./components/common/PlaceholderPage";
+import { AppShell } from "./components/layout/AppShell";
+import { ToastProvider } from "./components/ui/Toast";
+import { ConnectionStatusProvider } from "./context/ConnectionStatus";
+import { ROUTES } from "./navigation/routes";
+import { ClassicPage } from "./pages/ClassicPage";
+import { NotFoundPage } from "./pages/NotFoundPage";
+import { PAGES } from "./pages/registry";
 import { Login } from "./views/Login";
-import { ReplayDemoView } from "./views/ReplayDemoView";
 
-const STORAGE_KEY = "engagehub.session";
-
-function loadSession(): Session | null {
-  try {
-    return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null");
-  } catch {
-    return null;
-  }
+/** Routes of the signed-in application. Unauthenticated visitors see the sign-in screen. */
+export function AppRoutes() {
+  const { session, login, startDemo, preferredTenant } = useAuth();
+  if (!session) return <Login onLogin={login} onDemo={startDemo} preferredTenant={preferredTenant} />;
+  return (
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<Navigate to="/overview" replace />} />
+        {ROUTES.map((route) => {
+          const Page = route.status === "available" ? PAGES[route.path] : undefined;
+          return <Route key={route.path} path={`${route.path}/*`} element={Page ? <Page /> : <PlaceholderPage route={route} />} />;
+        })}
+        <Route path="/classic/:view" element={<ClassicPage />} />
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  );
 }
 
-const ROLE_LABEL = { customer: "Customer", agent: "Human agent", admin: "Administrator" };
+/** Providers shared by every page. Tests render <AppProviders> with a MemoryRouter instead. */
+export function AppProviders({ children }: { children: ReactNode }) {
+  return (
+    <AuthProvider>
+      <ToastProvider>
+        <ConnectionStatusProvider>{children}</ConnectionStatusProvider>
+      </ToastProvider>
+    </AuthProvider>
+  );
+}
 
 export function App() {
-  const [session, setSession] = useState<Session | null>(loadSession);
-  const [tenant, setTenant] = useState<Tenant | null>(null);
-  const [customerTab, setCustomerTab] = useState<"support" | "replay">("support");
-
-  useEffect(() => {
-    if (!session) return;
-    api<Tenant>(`tenant/tenants/${session.user.tenant_id}`).then(setTenant).catch(() => undefined);
-  }, [session]);
-
-  function login(next: Session) {
-    try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Storage is optional: the session then lasts until the page reloads.
-    }
-    setSession(next);
-  }
-
-  function logout() {
-    try {
-      sessionStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Nothing to clear.
-    }
-    setSession(null);
-    setTenant(null);
-  }
-
-  if (!session) return <Login onLogin={login} />;
-  const { user } = session;
   return (
-    <>
-      <header className="topbar">
-        <strong>{tenant?.name ?? user.tenant_id}</strong>
-        <span className="muted">{ROLE_LABEL[user.role]}</span>
-        {user.role === "customer" && (
-          <nav className="tabs" aria-label="Customer views">
-            <button className={customerTab === "support" ? "active" : ""} onClick={() => setCustomerTab("support")}>Support chat</button>
-            <button className={customerTab === "replay" ? "active" : ""} onClick={() => setCustomerTab("replay")}>Reply stream demo</button>
-          </nav>
-        )}
-        <span className="right">{user.name}</span>
-        <button onClick={logout}>Sign out</button>
-      </header>
-      {user.role === "customer" && customerTab === "support" && <CustomerView session={session} />}
-      {user.role === "customer" && customerTab === "replay" && <ReplayDemoView session={session} />}
-      {user.role === "agent" && <AgentView session={session} />}
-      {user.role === "admin" && <AdminView session={session} />}
-    </>
+    <AppProviders>
+      <BrowserRouter>
+        <AppRoutes />
+      </BrowserRouter>
+    </AppProviders>
   );
 }

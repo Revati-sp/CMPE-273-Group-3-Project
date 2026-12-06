@@ -1,0 +1,5 @@
+/* Design system entry point. Imported once, after the classic views' stylesheet. */
+@import "./tokens.css";
+@import "./base.css";
+@import "./components.css";
+@import "./layout.css";

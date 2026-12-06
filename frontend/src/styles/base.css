@@ -1,0 +1,102 @@
+/* Base element styles for the application shell. Scoped under .eh-app so the classic views
+   (src/styles.css) keep their own look until they are migrated. */
+.eh-app,
+.eh-auth {
+  font-family: var(--eh-font);
+  font-size: var(--eh-text);
+  line-height: 1.5;
+  color: var(--eh-navy);
+  background: var(--eh-cream);
+  -webkit-font-smoothing: antialiased;
+}
+
+.eh-app h1,
+.eh-app h2,
+.eh-app h3,
+.eh-auth h1,
+.eh-auth h2 {
+  margin: 0;
+  color: var(--eh-navy);
+  letter-spacing: -0.01em;
+}
+.eh-app p,
+.eh-auth p {
+  margin: 0;
+}
+.eh-app a {
+  color: var(--eh-teal-700);
+}
+.eh-app code,
+.eh-mono {
+  font-family: var(--eh-font-mono);
+  font-size: 0.92em;
+}
+
+.eh-app :focus-visible,
+.eh-auth :focus-visible {
+  outline: none;
+  box-shadow: var(--eh-focus-ring);
+  border-radius: var(--eh-radius-sm);
+}
+
+.eh-visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.eh-skip-link {
+  position: absolute;
+  left: var(--eh-space-4);
+  top: -48px;
+  z-index: 100;
+  padding: var(--eh-space-2) var(--eh-space-4);
+  background: var(--eh-teal-700);
+  color: #fff;
+  border-radius: var(--eh-radius-sm);
+}
+.eh-skip-link:focus {
+  top: var(--eh-space-3);
+}
+
+.eh-muted {
+  color: var(--eh-slate);
+}
+.eh-small {
+  font-size: var(--eh-text-sm);
+}
+.eh-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-4);
+}
+.eh-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-2);
+}
+.eh-row {
+  display: flex;
+  align-items: center;
+  gap: var(--eh-space-3);
+  flex-wrap: wrap;
+}
+.eh-spacer {
+  flex: 1;
+}
+.eh-grid {
+  display: grid;
+  gap: var(--eh-space-4);
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eh-app *,
+  .eh-auth * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

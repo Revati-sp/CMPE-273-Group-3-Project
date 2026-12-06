@@ -444,7 +444,7 @@ These rely on PostgreSQL keeping the log. They do not cover losing PostgreSQL it
 
 **Rolling update.** The `preStop` hook calls `POST /internal/drain` (accepted only from inside the pod, and blocked at the gateway), which makes `/ready` fail so the endpoints controller stops routing new sockets to the pod. After the pause Kubernetes sends SIGTERM. The pod sends `server_draining`, records each session as drained, closes the sockets with `1012`, and leaves its consumer groups. Clients reconnect at once and the next pod reports `handover_started` with reason `server_draining`. A pod that is draining also refuses new sockets with `1012`.
 
-**Customer screen.** The **Reply stream demo** tab shows connected, reconnecting, handover started and completed, replaying, the current pod, session version, last received and last acknowledged sequence, messages replayed, duplicates ignored, gaps detected and recovery time. The client reconnects with exponential backoff and the same conversation ID. It sends a ping every 15 s and reconnects if no reply arrives (a half-open socket during a partition), asks the server to `resync` when it sees a gap, and resends an ack that was in flight when the connection dropped.
+**Customer screen.** The **Reply stream replay demo** screen (`/classic/replay-demo`) shows connected, reconnecting, handover started and completed, replaying, the current pod, session version, last received and last acknowledged sequence, messages replayed, duplicates ignored, gaps detected and recovery time. The client reconnects with exponential backoff and the same conversation ID. It sends a ping every 15 s and reconnects if no reply arrives (a half-open socket during a partition), asks the server to `resync` when it sees a gap, and resends an ack that was in flight when the connection dropped.
 
 ### Duplicate prevention, layer by layer
 
@@ -480,7 +480,7 @@ docker compose up --build -d
 
 | URL | What |
 |---|---|
-| http://localhost:18080 | Frontend (sign in as `dana@acme.example`, password `engagehub-demo`, then open **Reply stream demo**) |
+| http://localhost:18080 | Frontend (sign in as `dana@acme.example`, password `engagehub-demo`, then open **Session recovery → Reply stream replay demo**, at `/classic/replay-demo`) |
 | ws://localhost:18080/ws/customer/conversation-123 | Customer WebSocket |
 | http://localhost:18080/api/chat/… | Chat Service REST API |
 | localhost:19092-19094 | Kafka brokers, for host tools |
@@ -492,7 +492,7 @@ To run only what this component needs (lighter on memory):
 docker compose up --build -d api-gateway frontend auth-service tenant-service chat-service
 ```
 
-Frontend development server with hot reload (uses the gateway above): `cd frontend && npm install && npm run dev`.
+Frontend development server with hot reload (uses the gateway above): `cd frontend && npm install && npm run dev`. The application shell, design system, routes, customer chat and demo mode are described in [docs/frontend.md](docs/frontend.md).
 
 ### Fake producer
 
@@ -522,7 +522,7 @@ python scripts/demo_reply_replay.py                  # all 17 steps, including t
 python scripts/demo_reply_replay.py --skip-restart   # steps 1 to 14
 ```
 
-By hand, on the screen (**Reply stream demo** tab):
+By hand, on the screen (**Reply stream replay demo**, `/classic/replay-demo`):
 
 1. Start the stack: `docker compose up --build -d`.
 2. Open http://localhost:18080 and sign in as `dana@acme.example`.

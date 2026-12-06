@@ -60,5 +60,9 @@ def decide(
     intent = "complaint" if c.sentiment <= FRUSTRATED else c.intent
     agent = INTENT_TO_AGENT[intent]
     if live_workers.get(agent, 0) == 0:
+        # The specialist is down. The Supervisor is the fallback agent when it is up.
+        # A human escalation is the last resort, so the message is still owned by someone.
+        if agent != "supervisor" and live_workers.get("supervisor", 0) > 0:
+            return RoutingDecision(False, "supervisor", f"fallback:{agent}", priority)
         return escalate(f"agent_unavailable:{agent}")
     return RoutingDecision(False, agent, f"intent:{intent}", priority)

@@ -145,6 +145,22 @@ class Orchestrator:
                 ),
             )
         ROUTING_DECISIONS.labels(event.tenant_id, decision.agent, c.intent).inc()
+        topic = ESCALATIONS if decision.escalate else agent_task_topic(decision.agent)
+        log.info(
+            "message routed",
+            extra={
+                "tenant_id": event.tenant_id,
+                "conversation_id": event.conversation_id,
+                "message_id": event.message_id,
+                "event_id": event.event_id,
+                "intent": c.intent,
+                "correlation_id": event.correlation_id,
+                "agent": decision.agent,
+                "topic": topic,
+                "escalated": decision.escalate,
+                "reason": decision.reason,
+            },
+        )
         routed = self._derived(event, "routed", EventType.AGENT_ROUTED, {**details, "escalated": decision.escalate})
         await self.producer.publish(AGENT_EVENTS, routed)
         await self.producer.publish(

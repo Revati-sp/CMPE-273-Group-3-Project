@@ -51,3 +51,10 @@ def test_every_upstream_name_takes_the_namespace_suffix():
         assert name.endswith("${UPSTREAM_SUFFIX}"), name
     dockerfile = (pathlib.Path(__file__).parent.parent / "Dockerfile").read_text()
     assert 'UPSTREAM_SUFFIX=""' in dockerfile
+
+
+def test_agent_live_chat_socket_is_proxied_with_upgrade():
+    block = CONFIG[CONFIG.index("location ^~ /ws/agent/") :]
+    block = block[: block.index("\n    }")]
+    assert "proxy_set_header Upgrade $http_upgrade" in block
+    assert "chat-service${UPSTREAM_SUFFIX}" in block

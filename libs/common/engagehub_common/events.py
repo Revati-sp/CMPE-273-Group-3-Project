@@ -53,6 +53,8 @@ class EventType(StrEnum):
     CONVERSATION_RESOLVED_NAMED = "conversation.resolved"
     # chat.notifications / chat.analytics / chat.audit-events
     NOTIFICATION_REQUESTED = "notification_requested"
+    # Outcome of the local notification adapter. Analytics counts each attempt once.
+    NOTIFICATION_OUTCOME = "notification.outcome"
     RATING_SUBMITTED = "rating_submitted"
     AUDIT_RECORDED = "audit_recorded"
     # chat.dead-letter-events

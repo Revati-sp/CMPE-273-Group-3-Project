@@ -3,6 +3,8 @@
 The event ID is the primary key, so a retried or redelivered event cannot notify
 anyone twice. If this service is down, events wait in Kafka at the group's committed
 offset and are processed when it returns.
+
+Delivery uses a local adapter. This process does not send email or SMS.
 """
 
 import logging
@@ -10,18 +12,76 @@ from datetime import datetime
 
 from engagehub_common.auth import Principal, get_principal
 from engagehub_common.config import ServiceSettings
-from engagehub_common.events import EventEnvelope, EventType, utcnow
+from engagehub_common.events import EventEnvelope, EventType, derive_event_id
 from engagehub_common.messaging.bus import Record
+from engagehub_common.messaging.consumer import NonRetryableError
 from engagehub_common.metrics import DUPLICATES_SUPPRESSED
 from engagehub_common.service import Runtime, create_service_app, get_runtime
-from engagehub_common.topics import NOTIFICATIONS
+from engagehub_common.topics import AGENT_EVENTS, ANALYTICS, COMMERCE_EVENTS, ESCALATIONS, NOTIFICATIONS, SESSION_EVENTS
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
-from sqlalchemy import Boolean, DateTime, String, Text, func, select
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 GROUP = "notification-service"
+TERMINAL = frozenset({"sent", "dead-lettered"})
+
+# Domain events that become an in-app notification. The recipient is the customer on the event.
+_TEMPLATES = {
+    EventType.RETURN_REQUESTED: (
+        "order_status_changed",
+        "Order updated",
+        "A return was requested for your order.",
+    ),
+    EventType.RETURN_APPROVED: ("return_approved", "Return approved", "Your return was approved."),
+    EventType.REFUND_COMPLETED: ("refund_completed", "Refund completed", "Your refund was completed."),
+    EventType.CONVERSATION_ESCALATED: (
+        "conversation_escalated",
+        "Conversation escalated",
+        "A specialist will take this conversation.",
+    ),
+    EventType.CONVERSATION_ESCALATED_NAMED: (
+        "conversation_escalated",
+        "Conversation escalated",
+        "A specialist will take this conversation.",
+    ),
+    EventType.HANDOFF_REQUESTED: (
+        "conversation_escalated",
+        "Conversation escalated",
+        "A specialist will take this conversation.",
+    ),
+    EventType.HUMAN_AGENT_ACCEPTED: (
+        "human_agent_accepted",
+        "An agent accepted",
+        "A support agent joined the conversation.",
+    ),
+    EventType.AGENT_ASSIGNED: (
+        "human_agent_accepted",
+        "An agent accepted",
+        "A support agent joined the conversation.",
+    ),
+    EventType.CONVERSATION_RESOLVED: (
+        "conversation_resolved",
+        "Conversation resolved",
+        "This conversation is resolved.",
+    ),
+    EventType.CONVERSATION_RESOLVED_NAMED: (
+        "conversation_resolved",
+        "Conversation resolved",
+        "This conversation is resolved.",
+    ),
+    EventType.SESSION_REPLAYED: (
+        "session_recovered",
+        "Session recovered",
+        "Your chat session was restored.",
+    ),
+    EventType.SESSION_MIGRATED: (
+        "session_recovered",
+        "Session recovered",
+        "Your chat session moved to a new server.",
+    ),
+}
 
 
 class Base(DeclarativeBase):
@@ -39,47 +99,144 @@ class Notification(Base):
     title: Mapped[str] = mapped_column(String(256))
     body: Mapped[str] = mapped_column(Text)
     read: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    correlation_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LocalNotifier:
+    """Records a delivery in this process. It does not call an email or SMS provider."""
+
+    def __init__(self) -> None:
+        self.temporary_failures = 0
+        self.delivered: list[str] = []
+
+    async def send(self, *, event_id: str, kind: str, recipient_id: str, title: str, body: str) -> None:
+        if kind == "undeliverable":
+            raise NonRetryableError("no local route for this notification")
+        if self.temporary_failures:
+            self.temporary_failures -= 1
+            raise ConnectionError("local provider unavailable")
+        if event_id not in self.delivered:
+            self.delivered.append(event_id)
+        log.info(
+            "notification delivered", extra={"kind": kind, "recipient": recipient_id, "title": title, "body": body}
+        )
 
 
 class NotificationConsumer:
-    def __init__(self, rt: Runtime) -> None:
+    def __init__(self, rt: Runtime, notifier: LocalNotifier) -> None:
         self.rt = rt
+        self.notifier = notifier
+        self.db_failures = 0
 
     async def handle_event(self, event: EventEnvelope, _record: Record) -> None:
-        if event.event_type != EventType.NOTIFICATION_REQUESTED:
+        if self.db_failures:
+            self.db_failures -= 1
+            raise ConnectionError("database unavailable")
+        spec = _notification_for(event)
+        if spec is None:
             return
-        payload = event.payload
+        if not event.tenant_id.strip():
+            raise NonRetryableError("missing tenant_id")
+        terminal = None
         async with self.rt.db.session() as session:
-            created = await self.rt.db.insert_ignore(
-                session,
-                Notification,
-                {
-                    "event_id": event.event_id,
-                    "tenant_id": event.tenant_id,
-                    "recipient_id": payload["recipient_id"],
-                    "conversation_id": event.conversation_id,
-                    "kind": payload["kind"],
-                    "title": payload["title"],
-                    "body": payload["body"],
-                    "read": False,
-                    "created_at": event.timestamp,
-                },
+            row = await session.get(Notification, event.event_id)
+            if row is not None and row.status in TERMINAL:
+                DUPLICATES_SUPPRESSED.labels("notification").inc()
+                return
+            if row is None:
+                row = Notification(
+                    event_id=event.event_id,
+                    tenant_id=event.tenant_id,
+                    recipient_id=spec["recipient_id"],
+                    conversation_id=event.conversation_id,
+                    kind=spec["kind"],
+                    title=spec["title"],
+                    body=spec["body"],
+                    read=False,
+                    status="pending",
+                    attempts=0,
+                    correlation_id=event.correlation_id,
+                    created_at=event.timestamp,
+                )
+                session.add(row)
+            row.attempts += 1
+            attempt = row.attempts
+            try:
+                await self.notifier.send(
+                    event_id=row.event_id,
+                    kind=row.kind,
+                    recipient_id=row.recipient_id,
+                    title=row.title,
+                    body=row.body,
+                )
+            except NonRetryableError as exc:
+                row.status = "dead-lettered"
+                terminal = exc
+            except Exception:
+                row.status = "failed"
+            else:
+                row.status = "sent"
+            await self.rt.producer.publish(
+                ANALYTICS,
+                EventEnvelope(
+                    event_id=derive_event_id(f"{event.event_id}:{row.status}:{attempt}", "notification-outcome"),
+                    event_type=EventType.NOTIFICATION_OUTCOME,
+                    conversation_id=event.conversation_id,
+                    tenant_id=event.tenant_id,
+                    customer_id=event.customer_id,
+                    correlation_id=event.correlation_id,
+                    producer_service=self.rt.settings.service_name,
+                    payload={
+                        "status": row.status,
+                        "kind": row.kind,
+                        "source_event_id": event.event_id,
+                        "attempt": attempt,
+                        "idempotency_key": f"{event.event_id}:{row.status}:{attempt}",
+                    },
+                ),
             )
-        if not created:
-            DUPLICATES_SUPPRESSED.labels("notification").inc()
-            return
-        # Email and push are simulated. A real provider call would use event_id as its idempotency key.
-        log.info("notification delivered", extra={"kind": payload["kind"], "recipient": payload["recipient_id"]})
+        if isinstance(terminal, NonRetryableError):
+            raise terminal
+        if row.status == "failed":
+            raise ConnectionError("notification delivery failed")
+
+
+def _notification_for(event: EventEnvelope) -> dict | None:
+    if event.event_type == EventType.NOTIFICATION_REQUESTED:
+        payload = event.payload
+        missing = [name for name in ("recipient_id", "kind", "title", "body") if not payload.get(name)]
+        if missing:
+            raise NonRetryableError(f"missing notification field: {', '.join(missing)}")
+        return {
+            "recipient_id": payload["recipient_id"],
+            "kind": payload["kind"],
+            "title": payload["title"],
+            "body": payload["body"],
+        }
+    template = _TEMPLATES.get(event.event_type)
+    if template is None:
+        return None
+    recipient = event.customer_id or event.payload.get("recipient_id") or event.payload.get("customer_id")
+    if not recipient:
+        return None
+    kind, title, body = template
+    return {"recipient_id": recipient, "kind": kind, "title": title, "body": body}
 
 
 def _public(n: Notification) -> dict:
     return {
         "id": n.event_id,
+        "event_id": n.event_id,
         "kind": n.kind,
         "title": n.title,
         "body": n.body,
         "read": n.read,
+        "status": n.status,
+        "attempts": n.attempts,
+        "correlation_id": n.correlation_id,
         "conversation_id": n.conversation_id,
         "created_at": n.created_at.isoformat(),
     }
@@ -109,6 +266,7 @@ async def unread_count(principal: Principal = Depends(get_principal), rt: Runtim
                 Notification.tenant_id == principal.tenant_id,
                 Notification.recipient_id == principal.subject,
                 Notification.read.is_(False),
+                Notification.status == "sent",
             )
         )
     return {"unread": count or 0}
@@ -135,8 +293,18 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
         await rt.db.create_schema(Base)
+        notifier = LocalNotifier()
+        consumer = NotificationConsumer(rt, notifier)
+        app.state.notifier = notifier
+        app.state.consumer = consumer
         # The primary key provides idempotency, so no Redis dedupe layer is needed.
-        rt.add_consumer([NOTIFICATIONS], GROUP, NotificationConsumer(rt).handle_event, dedupe=False)
+        # Offsets are committed only after the record is delivered or dead-lettered.
+        rt.add_consumer(
+            [NOTIFICATIONS, COMMERCE_EVENTS, ESCALATIONS, AGENT_EVENTS, SESSION_EVENTS],
+            GROUP,
+            consumer.handle_event,
+            dedupe=False,
+        )
 
     app = create_service_app(
         "EngageHub Notification Service", settings, runtime=runtime, kafka=True, db=True, setup=setup

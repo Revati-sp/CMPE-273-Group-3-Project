@@ -78,8 +78,7 @@ export const ROUTES: AppRoute[] = [
     icon: "architecture",
     section: "Platform",
     description: "How the services, Kafka, Redis and PostgreSQL fit together.",
-    status: "planned",
-    planned: ["Interactive service map", "Message flow from customer to agent and back", "Where each guarantee comes from"],
+    status: "available",
   },
   {
     path: "/analytics",

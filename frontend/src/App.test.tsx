@@ -32,12 +32,11 @@ describe("application shell and navigation", () => {
     expect(document.title).toBe("Agent routing · EngageHub");
   });
 
-  it("shows a clear placeholder for pages that another branch will build", () => {
+  it("opens the architecture page instead of a placeholder", async () => {
     renderApp("/architecture");
-    expect(screen.getByRole("heading", { level: 1, name: "Architecture" })).toBeInTheDocument();
-    expect(screen.getByText(/will be added by another component branch/)).toBeInTheDocument();
-    expect(screen.getByText("Coming in a later branch")).toBeInTheDocument();
-    expect(screen.getByText("Interactive service map")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Architecture" })).toBeInTheDocument();
+    expect(screen.queryByText(/not built yet/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What happens when a customer sends a message?" })).toBeInTheDocument();
   });
 
   it("shows a not-found page for unknown addresses", () => {

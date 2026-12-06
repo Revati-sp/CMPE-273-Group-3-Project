@@ -6,7 +6,8 @@ import { afterEach, vi } from "vitest";
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
-  localStorage.clear();
+  // Some Node builds expose a localStorage object whose clear is not a function.
+  if (typeof localStorage?.clear === "function") localStorage.clear();
 });
 
 /** Viewport width used by the matchMedia stub; tests change it with ``setViewport``. */

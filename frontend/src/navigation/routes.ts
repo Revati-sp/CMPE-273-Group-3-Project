@@ -46,8 +46,7 @@ export const ROUTES: AppRoute[] = [
     icon: "routing",
     section: "Agents",
     description: "How each customer message is routed to a virtual agent.",
-    status: "planned",
-    planned: ["Intent detection and routing decisions per message", "Virtual agent workers and their queues", "Escalations from virtual agents to people"],
+    status: "available",
   },
   {
     path: "/human-agent",

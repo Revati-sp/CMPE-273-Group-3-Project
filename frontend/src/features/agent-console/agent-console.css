@@ -1,0 +1,177 @@
+/* Feature layout for agent routing and the human-agent console. Uses the shared tokens only. */
+
+.eh-agent-grid {
+  display: grid;
+  gap: var(--eh-space-4);
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+
+.eh-agent-card--selected {
+  outline: 2px solid var(--eh-teal-500);
+  outline-offset: 2px;
+}
+
+.eh-route-flow {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--eh-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eh-route-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-2);
+  min-height: 140px;
+  padding: var(--eh-space-3);
+  border: 1px solid var(--eh-line);
+  border-radius: var(--eh-radius);
+  background: var(--eh-cream);
+}
+
+.eh-route-step--on {
+  border-color: var(--eh-teal-500);
+  background: var(--eh-teal-50);
+}
+
+.eh-route-step__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--eh-teal-700);
+  color: #fff;
+  font-size: var(--eh-text-xs);
+  font-weight: 700;
+}
+
+.eh-route-step__title {
+  font-weight: 700;
+  font-size: var(--eh-text-sm);
+}
+
+.eh-route-step__body {
+  font-size: var(--eh-text-sm);
+  color: var(--eh-navy);
+}
+
+.eh-route-step__arrow {
+  position: absolute;
+  top: 50%;
+  right: -12px;
+  z-index: 1;
+  color: var(--eh-teal-700);
+  font-weight: 700;
+}
+
+.eh-state-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--eh-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eh-state-list__item {
+  padding: 4px 10px;
+  border: 1px solid var(--eh-line);
+  border-radius: var(--eh-radius-pill, 999px);
+  background: var(--eh-white);
+  font-size: var(--eh-text-sm);
+  color: var(--eh-slate);
+}
+
+.eh-state-list__item--current {
+  border-color: var(--eh-teal-700);
+  background: var(--eh-teal-700);
+  color: #fff;
+  font-weight: 700;
+}
+
+.eh-console {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: var(--eh-space-4);
+  align-items: start;
+}
+
+.eh-section-label {
+  margin: 0;
+  font-size: var(--eh-text-sm);
+  font-weight: 700;
+}
+
+.eh-queue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eh-queue-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-2);
+  padding: var(--eh-space-3);
+  border: 1px solid var(--eh-line);
+  border-radius: var(--eh-radius-sm);
+  background: var(--eh-white);
+}
+
+.eh-queue-item p {
+  margin: 0;
+}
+
+.eh-queue-item--selected {
+  border-color: var(--eh-teal-500);
+  box-shadow: inset 3px 0 0 var(--eh-teal-500);
+  background: var(--eh-teal-50);
+}
+
+.eh-transcript,
+.eh-plain-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.eh-transcript li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--eh-space-2) var(--eh-space-3);
+  border-radius: var(--eh-radius-sm);
+  background: var(--eh-cream);
+}
+
+.eh-transcript__sender {
+  font-size: var(--eh-text-xs);
+  font-weight: 700;
+  color: var(--eh-teal-700);
+}
+
+.eh-sla--over {
+  color: var(--eh-danger);
+  font-weight: 700;
+}
+
+@media (max-width: 960px) {
+  .eh-route-flow,
+  .eh-console {
+    grid-template-columns: 1fr;
+  }
+  .eh-route-step__arrow {
+    position: static;
+  }
+}

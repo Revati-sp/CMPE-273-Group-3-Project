@@ -68,8 +68,14 @@ def test_repeated_uncertainty_escalates():
     assert route(classify(intent="unknown"), uncertain=2).reason == "uncertainty"
 
 
-def test_unavailable_virtual_agent_falls_back_to_a_human():
+def test_unavailable_specialist_falls_back_to_the_supervisor():
     decision = route(classify(), live={**ALL_LIVE, "product_advisor": 0})
+    assert not decision.escalate and decision.agent == "supervisor"
+    assert decision.reason == "fallback:product_advisor"
+
+
+def test_unavailable_specialist_escalates_when_the_supervisor_is_also_down():
+    decision = route(classify(), live={**ALL_LIVE, "product_advisor": 0, "supervisor": 0})
     assert decision.escalate and decision.reason == "agent_unavailable:product_advisor"
 
 
@@ -171,6 +177,58 @@ async def test_non_customer_messages_are_ignored(setup):
     reply = message("hello").model_copy(update={"event_type": EventType.AGENT_MESSAGE})
     await orchestrator.handle_event(reply, RECORD)
     assert kafka.events(AGENT_EVENTS) == []
+
+
+@pytest.mark.parametrize(
+    "text,intent,agent",
+    [
+        ("Where is my order?", "order", "order_tracking"),
+        ("Can I return this?", "returns", "returns_refunds"),
+        ("Why was I charged twice?", "billing", "billing"),
+        ("My device is broken.", "technical", "technical_support"),
+        ("What are your hours?", "faq", "faq"),
+        ("zzzz qqqq", "unknown", "supervisor"),
+    ],
+)
+async def test_example_question_is_published_to_that_agents_topic(setup, text, intent, agent):
+    orchestrator, kafka, _, _ = setup
+    assert (await RuleBasedProvider().classify(text)).intent == intent
+    await orchestrator.handle_event(message(text), RECORD)
+    topic = agent_task_topic(agent)
+    task = kafka.events(topic)[0]
+    assert kafka.records(topic)[0].key == b"c1"
+    assert task.tenant_id == "acme" and task.conversation_id == "c1"
+    assert task.message_id == "m1" and task.correlation_id == "corr-1"
+    assert task.payload["intent"] == intent and task.event_id
+
+
+async def test_human_request_is_an_escalation_not_a_specialist_task(setup):
+    orchestrator, kafka, _, _ = setup
+    classification = await RuleBasedProvider().classify("I want a human.")
+    assert classification.wants_human
+    await orchestrator.handle_event(message("I want a human."), RECORD)
+    escalation = kafka.events(ESCALATIONS)[0]
+    assert escalation.event_type == EventType.ESCALATION_REQUESTED
+    assert escalation.payload["reason"] == "customer_request" and escalation.payload["agent"] == "supervisor"
+    assert kafka.records(ESCALATIONS)[0].key == b"c1"
+    for agent in AGENT_TYPES:
+        assert kafka.events(agent_task_topic(agent)) == []
+
+
+async def test_routing_keeps_each_tenants_conversation_on_its_own_key(setup):
+    orchestrator, kafka, store, _ = setup
+    await store.create(SessionState(conversation_id="c2", session_id="s2", tenant_id="globex", customer_id="g1"))
+    await orchestrator.handle_event(message("where is my order?", "e-acme"), RECORD)
+    globex = message("where is my order?", "e-globex", 1).model_copy(
+        update={"tenant_id": "globex", "conversation_id": "c2", "customer_id": "g1", "message_id": "m-globex"}
+    )
+    await orchestrator.handle_event(globex, Record("chat.messages", 0, 0, b"c2", b""))
+    tasks = kafka.events(agent_task_topic("order_tracking"))
+    assert {(task.tenant_id, task.conversation_id, task.message_id) for task in tasks} == {
+        ("acme", "c1", "m1"),
+        ("globex", "c2", "m-globex"),
+    }
+    assert {record.key for record in kafka.records(agent_task_topic("order_tracking"))} == {b"c1", b"c2"}
 
 
 async def test_tier_is_cached_on_the_session(setup):

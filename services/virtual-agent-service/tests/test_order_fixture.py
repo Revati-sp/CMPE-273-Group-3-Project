@@ -35,12 +35,21 @@ def test_demo_phrases_are_the_december_script():
     ]
 
 
-async def test_where_is_order_1001_comes_back_delivered_from_the_fixture():
+async def test_another_tenant_cannot_read_the_acme_order():
     client = _client()
     try:
         reply = await OrderTrackingAgent(client).respond(
-            AgentTask("acme", "cust-acme-dana", DEMO_PHRASES[0], "m1")
+            AgentTask("globex", "cust-globex-pat", "Where is order 1001?", "m9")
         )
+    finally:
+        await _close(client)
+    assert "couldn't find order ORD-1001" in reply.text
+
+
+async def test_where_is_order_1001_comes_back_delivered_from_the_fixture():
+    client = _client()
+    try:
+        reply = await OrderTrackingAgent(client).respond(AgentTask("acme", "cust-acme-dana", DEMO_PHRASES[0], "m1"))
     finally:
         await _close(client)
 
@@ -51,9 +60,7 @@ async def test_where_is_order_1001_comes_back_delivered_from_the_fixture():
 async def test_i_also_want_to_return_it_opens_the_fixture_order():
     client = _client()
     try:
-        reply = await ReturnsRefundsAgent(client).respond(
-            AgentTask("acme", "cust-acme-dana", DEMO_PHRASES[1], "m2")
-        )
+        reply = await ReturnsRefundsAgent(client).respond(AgentTask("acme", "cust-acme-dana", DEMO_PHRASES[1], "m2"))
     finally:
         await _close(client)
 

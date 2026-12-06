@@ -331,22 +331,27 @@ CREATE TABLE chat_conversations (
 );
 
 CREATE TABLE chat_messages (
-  id              BIGSERIAL PRIMARY KEY,
-  message_id      VARCHAR(64)  NOT NULL UNIQUE,
-  conversation_id VARCHAR(64)  NOT NULL,
-  sequence_number BIGINT       NOT NULL,
-  sender_type     VARCHAR(32)  NOT NULL,
-  sender_id       VARCHAR(128) NOT NULL,
-  sender_name     VARCHAR(128) NOT NULL DEFAULT '',
-  content         TEXT         NOT NULL,
-  correlation_id  VARCHAR(64)  NOT NULL DEFAULT '',
-  timestamp       TIMESTAMPTZ  NOT NULL,           -- when the producer created it
-  created_at      TIMESTAMPTZ  NOT NULL,           -- when it was appended
-  UNIQUE (conversation_id, sequence_number)
+  id                BIGSERIAL PRIMARY KEY,
+  tenant_id         VARCHAR(64)  NOT NULL DEFAULT '',
+  conversation_id   VARCHAR(64)  NOT NULL,
+  sequence_number   BIGINT       NOT NULL,
+  message_id        VARCHAR(64)  NOT NULL UNIQUE,
+  client_message_id VARCHAR(64),                   -- the sender's idempotency key
+  sender_id         VARCHAR(128) NOT NULL,
+  sender_type       VARCHAR(32)  NOT NULL,
+  sender_name       VARCHAR(128) NOT NULL DEFAULT '',
+  content           TEXT         NOT NULL,         -- the message text
+  event_type        VARCHAR(32)  NOT NULL DEFAULT '',
+  customer_id       VARCHAR(128) NOT NULL DEFAULT '',
+  correlation_id    VARCHAR(64)  NOT NULL DEFAULT '',
+  timestamp         TIMESTAMPTZ  NOT NULL,           -- when the producer created it
+  created_at        TIMESTAMPTZ  NOT NULL,           -- when it was appended
+  UNIQUE (conversation_id, sequence_number),
+  UNIQUE (conversation_id, client_message_id)
 );
 ```
 
-The tables are created by the service at startup in the `eh_chat` database (which it also creates if an existing PostgreSQL volume predates it).
+The tables are created by the service at startup in the `eh_chat` database (which it also creates if an existing PostgreSQL volume predates it). Columns added later are applied by an idempotent migration. The full schema, the append algorithm and the migration steps are in [docs/message-log-schema.md](docs/message-log-schema.md).
 
 **Sequence assignment.** In one transaction the consumer locks the conversation row (`SELECT … FOR UPDATE`), checks whether the `message_id` already exists, then writes the message with `last_sequence + 1` and updates the counter. Two appends to the same conversation, on any pods, therefore cannot get the same number, and sequences have no gaps because a rolled-back transaction also rolls back the counter. The unique constraints are a second line of defence.
 

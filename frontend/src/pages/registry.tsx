@@ -3,8 +3,10 @@
  * an entry here renders <PlaceholderPage>.
  */
 import type { ComponentType } from "react";
+import { CustomerChatPage } from "../features/customer-chat/CustomerChatPage";
 import { OverviewPage } from "./OverviewPage";
 
 export const PAGES: Record<string, ComponentType> = {
   "/overview": OverviewPage,
+  "/customer-chat": CustomerChatPage,
 };

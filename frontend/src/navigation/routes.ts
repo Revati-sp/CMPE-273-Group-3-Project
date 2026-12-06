@@ -38,9 +38,7 @@ export const ROUTES: AppRoute[] = [
     icon: "chat",
     section: "Workspace",
     description: "Talk to support live, with delivery, replay and recovery made visible.",
-    status: "planned",
-    planned: ["Live conversation over the Chat Service WebSocket", "Sequence numbers, delivery and acknowledgement states", "Reconnect, replay and session recovery status"],
-    classic: [{ path: "/classic/support", label: "Classic support chat" }],
+    status: "available",
   },
   {
     path: "/agent-routing",

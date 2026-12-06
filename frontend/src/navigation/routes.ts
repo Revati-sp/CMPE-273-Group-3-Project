@@ -70,9 +70,7 @@ export const ROUTES: AppRoute[] = [
     icon: "recovery",
     section: "Platform",
     description: "Ownership handovers, replays and fencing across Chat Service pods.",
-    status: "planned",
-    planned: ["Handover timeline per conversation", "Replay and duplicate statistics", "Failure demonstrations"],
-    classic: [{ path: "/classic/replay-demo", label: "Reply stream replay demo" }],
+    status: "available",
   },
   {
     path: "/architecture",

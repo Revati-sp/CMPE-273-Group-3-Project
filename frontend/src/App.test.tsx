@@ -33,11 +33,11 @@ describe("application shell and navigation", () => {
   });
 
   it("shows a clear placeholder for pages that another branch will build", () => {
-    renderApp("/session-recovery");
-    expect(screen.getByRole("heading", { level: 1, name: "Session recovery" })).toBeInTheDocument();
+    renderApp("/architecture");
+    expect(screen.getByRole("heading", { level: 1, name: "Architecture" })).toBeInTheDocument();
     expect(screen.getByText(/will be added by another component branch/)).toBeInTheDocument();
     expect(screen.getByText("Coming in a later branch")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Reply stream replay demo/ })).toHaveAttribute("href", "/classic/replay-demo");
+    expect(screen.getByText("Interactive service map")).toBeInTheDocument();
   });
 
   it("shows a not-found page for unknown addresses", () => {

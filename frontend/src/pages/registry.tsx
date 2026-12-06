@@ -7,6 +7,7 @@ import { AgentRoutingPage } from "../features/agent-console/pages/AgentRouting";
 import { HumanAgentPage } from "../features/agent-console/pages/HumanAgent";
 import { CustomerChatPage } from "../features/customer-chat/CustomerChatPage";
 import { OperationsPage } from "../features/operations/pages/Operations";
+import { SessionRecoveryPage } from "../features/operations/pages/SessionRecovery";
 import { OverviewPage } from "./OverviewPage";
 
 export const PAGES: Record<string, ComponentType> = {
@@ -15,4 +16,5 @@ export const PAGES: Record<string, ComponentType> = {
   "/agent-routing": AgentRoutingPage,
   "/human-agent": HumanAgentPage,
   "/operations": OperationsPage,
+  "/session-recovery": SessionRecoveryPage,
 };

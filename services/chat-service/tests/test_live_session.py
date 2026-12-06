@@ -111,6 +111,7 @@ async def test_acknowledging_something_not_delivered_is_refused(store):
 async def test_a_superseded_generation_cannot_move_the_cursor(store):
     await claim_customer(store)
     await deliver(store, 1, 1, 2)
+    await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=False, generation=1)
     await claim_customer(store, pod="pod-b", connection="c2")  # generation 2
     assert await store.record_delivered(TENANT, CONV, 1, 3, "m3") == "stale"
     assert (await store.acknowledge(TENANT, CONV, 1, 2)).status == "stale"
@@ -161,8 +162,9 @@ async def test_concurrent_deliveries_and_acks_keep_the_cursor_consistent(store):
     assert state.unacknowledged_message_ids == []
 
 
-async def test_concurrent_claims_get_distinct_generations(store):
-    claims = await asyncio.gather(*(claim_customer(store, pod=f"pod-{n}", connection=f"c{n}") for n in range(10)))
+async def test_concurrent_claims_from_one_pod_get_distinct_generations(store):
+    """Reconnects landing on the same pod: each claim fences the one before it."""
+    claims = await asyncio.gather(*(claim_customer(store, connection=f"c{n}") for n in range(10)))
     assert sorted(c.generation for c in claims) == list(range(1, 11))
     winner = max(claims, key=lambda c: c.generation)
     assert (await store.get(TENANT, CONV)).owner_generation == winner.generation
@@ -184,7 +186,7 @@ async def test_an_expired_session_is_gone_and_starts_fresh(redis):
 async def test_heartbeat_refreshes_and_rejects_other_connections(store, redis):
     await claim_customer(store)
     await redis.expire(store.keys(TENANT, CONV)[0], 5)
-    assert await store.heartbeat(TENANT, CONV, role="customer", connection_id="c1") == "active"
+    assert await store.heartbeat(TENANT, CONV, role="customer", connection_id="c1", generation=1) == "active"
     assert await redis.ttl(store.keys(TENANT, CONV)[0]) > 5
     assert await store.heartbeat(TENANT, CONV, role="customer", connection_id="old") == "stale"
     assert await store.heartbeat(TENANT, "nope", role="customer", connection_id="c1") == "missing"
@@ -192,9 +194,14 @@ async def test_heartbeat_refreshes_and_rejects_other_connections(store, redis):
 
 async def test_unexpected_drop_means_reconnecting_and_clean_close_does_not(store):
     await claim_customer(store)
-    assert await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=True) == "active"
+    assert (
+        await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=True, generation=1) == "active"
+    )
     await claim_customer(store, connection="c2")
-    assert await store.disconnect(TENANT, CONV, role="customer", connection_id="c2", clean=False) == "reconnecting"
+    assert (
+        await store.disconnect(TENANT, CONV, role="customer", connection_id="c2", clean=False, generation=2)
+        == "reconnecting"
+    )
     state = await store.get(TENANT, CONV)
     assert (state.customer_state, state.state) == ("disconnected", "reconnecting")
 
@@ -206,18 +213,19 @@ async def test_disconnect_from_a_superseded_connection_is_ignored(store):
     assert (await store.get(TENANT, CONV)).customer_state == "connected"
 
 
-async def test_reconnect_to_another_pod_hands_over_then_activates(store):
+async def test_reconnect_to_another_pod_hands_over_then_completes(store):
     await claim_customer(store, pod="pod-a")
-    await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=False)
+    await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=False, generation=1)
     claim = await claim_customer(store, pod="pod-b", connection="c2")
     assert claim.handover and claim.previous_owner_pod == "pod-a" and claim.previous_state == "reconnecting"
+    assert claim.reason == "released"
     assert await store.activate(TENANT, CONV, 1) == "stale"
-    assert await store.activate(TENANT, CONV, claim.generation) == "active"
+    assert await store.activate(TENANT, CONV, claim.generation) == "handover_completed"
 
 
 async def test_reconnect_to_the_same_pod_goes_from_reconnecting_to_active(store):
     await claim_customer(store)
-    await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=False)
+    await store.disconnect(TENANT, CONV, role="customer", connection_id="c1", clean=False, generation=1)
     claim = await claim_customer(store, connection="c2")
     assert claim.state == "reconnecting"
     assert await store.activate(TENANT, CONV, claim.generation) == "active"
@@ -314,6 +322,9 @@ async def test_every_store_operation_reports_redis_unavailable():
     calls = [
         claim_customer(store),
         store.activate(TENANT, CONV, 1),
+        store.complete(TENANT, CONV, 1),
+        store.fail(TENANT, CONV, 1, "boom"),
+        store.verify(TENANT, CONV, 1),
         store.record_delivered(TENANT, CONV, 1, 1, "m1"),
         store.acknowledge(TENANT, CONV, 1, 1),
         store.buffer(TENANT, CONV, 1, {}),
@@ -336,6 +347,7 @@ async def test_tracker_degrades_instead_of_failing():
     assert await tracker.acknowledge(1, "m1") is None
     await tracker.heartbeat(force=True)
     await tracker.disconnect(clean=False)
+    assert await tracker.verify() is True  # ChatCore's epoch still fences when Redis is down
     assert tracker.available is False
 
 
@@ -386,10 +398,13 @@ def test_session_owned_by_another_pod_is_handed_over(client):  # noqa: F811
     store = client.app.state.live_sessions
     client.portal.call(lambda: store.claim(TENANT, conv, role="customer", pod="pod-0", connection_id="old",
                                            participant_id="cust-acme-dana"))  # fmt: skip
+    # pod-0 lets go (its customer disconnected), so pod-1 may take over.
+    client.portal.call(lambda: store.disconnect(TENANT, conv, role="customer", connection_id="old", clean=False,
+                                                generation=1))  # fmt: skip
     with client.websocket_connect(url("customer", conv)) as ws:
         handshake(ws)
         state = live_state(client, conv)
-    assert (state.owner_pod, state.previous_owner_pod, state.state) == ("pod-1", "pod-0", "active")
+    assert (state.owner_pod, state.previous_owner_pod, state.state) == ("pod-1", "pod-0", "handover_completed")
 
 
 def test_resolved_conversation_closes_the_session(client):  # noqa: F811

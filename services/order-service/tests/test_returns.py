@@ -11,7 +11,7 @@ from engagehub_common.events import EventType
 from engagehub_common.messaging.consumer import ConsumerRunner
 from engagehub_common.messaging.memory import InMemoryKafka
 from engagehub_common.testing import auth_headers, memory_runtime
-from engagehub_common.topics import COMMERCE_EVENTS, DEAD_LETTER
+from engagehub_common.topics import AUDIT_EVENTS, COMMERCE_EVENTS, DEAD_LETTER
 from fastapi.testclient import TestClient
 
 DANA = auth_headers(subject="cust-acme-dana")
@@ -218,3 +218,13 @@ def test_demo_script_walks_search_return_and_cross_tenant_rejection():
         assert label in completed.stdout
     assert "404" in completed.stdout
     assert "same refund" in completed.stdout
+
+
+def test_viewing_an_order_and_a_cross_tenant_read_are_audited(client):
+    assert client.get("/orders/ORD-1001", headers=DANA).status_code == 200
+    assert client.get("/orders/ORD-1001", headers=SAM).status_code == 404
+    viewed = [item for item in client.kafka.events(AUDIT_EVENTS) if item.payload["action"] == "order.viewed"]
+    rejected = [item for item in client.kafka.events(AUDIT_EVENTS) if item.payload["action"] == "cross_tenant.rejected"]
+    assert viewed and viewed[0].payload["resource_type"] == "order"
+    assert viewed[0].payload["resource_id"] == "ORD-1001"
+    assert rejected and rejected[0].tenant_id == "globex"

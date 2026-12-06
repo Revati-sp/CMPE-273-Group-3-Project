@@ -85,6 +85,15 @@ def test_login_is_audited_and_survives_a_broker_outage(client):
     assert login(client).status_code == 200
 
 
+def test_a_failed_login_is_audited_without_the_password(client):
+    assert login(client, password="incorrect-password").status_code == 401
+    event = client.kafka.events(AUDIT_EVENTS)[-1]
+    assert event.payload["action"] == "authorization.failed"
+    assert event.payload["actor_type"] == "anonymous"
+    assert "incorrect-password" not in str(event.payload)
+    assert event.payload["details"] == {}
+
+
 def test_me_requires_a_valid_token(client):
     assert client.get("/me").status_code == 401
     token = login(client).json()["access_token"]

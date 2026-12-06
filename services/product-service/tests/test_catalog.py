@@ -5,7 +5,7 @@ from app.main import create_app
 from engagehub_common.commerce import commerce_event
 from engagehub_common.events import EventType
 from engagehub_common.testing import auth_headers, memory_runtime
-from engagehub_common.topics import COMMERCE_EVENTS
+from engagehub_common.topics import AUDIT_EVENTS, COMMERCE_EVENTS
 from fastapi.testclient import TestClient
 
 ACME = auth_headers(subject="cust-acme-dana")
@@ -145,3 +145,16 @@ def test_a_redelivered_product_event_is_applied_once(client):
     assert client.app.state.consumer.applied == 1
     with pytest.raises(Exception, match="idempotency key"):
         client.portal.call(client.app.state.consumer.handle_event, missing, None)
+
+
+def test_a_product_view_and_a_cross_tenant_rejection_are_audited(client):
+    assert client.get("/products/acme-tent-2p", headers=ACME).status_code == 200
+    assert client.get("/products/acme-tent-2p", headers=GLOBEX).status_code == 404
+    actions = [item.payload["action"] for item in client.kafka.events(AUDIT_EVENTS)]
+    assert "product.viewed" in actions
+    rejected = next(
+        item for item in client.kafka.events(AUDIT_EVENTS) if item.payload["action"] == "cross_tenant.rejected"
+    )
+    assert rejected.tenant_id == "globex"
+    assert rejected.payload["resource_type"] == "product"
+    assert "password" not in rejected.payload["details"]

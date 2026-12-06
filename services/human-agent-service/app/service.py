@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 
-from engagehub_common.auth import Principal
+from engagehub_common.auth import ROLE_ADMIN, Principal
 from engagehub_common.events import EventEnvelope, EventType, derive_event_id, sender, utcnow
+from engagehub_common.handoff import build_handoff
 from engagehub_common.messaging.bus import Record
 from engagehub_common.metrics import HUMAN_QUEUE_DEPTH, QUEUE_DEPTH
 from engagehub_common.service import Runtime
@@ -59,6 +60,7 @@ class QueueService:
         if event.event_type != EventType.HANDOFF_REQUESTED:
             return
         payload = event.payload
+        handoff = payload.get("handoff") or _handoff_from_event(event)
         async with self.db.session() as session:
             await self.db.lock_tenant(session, "queue", event.tenant_id)
             created = await self.db.insert_ignore(
@@ -78,18 +80,37 @@ class QueueService:
                     "sentiment": float(payload.get("sentiment") or 0.0),
                     "tier": payload.get("tier", "standard"),
                     "summary": payload.get("summary", ""),
+                    "handoff": handoff,
                     "handler": payload.get("handler") or "",
                     "frustrated": bool(payload.get("frustrated")),
                     "rejected_by": [],
                     "enqueued_at": utcnow(),
                     "assignment_count": 0,
+                    "timed_out": False,
                 },
             )
             if not created:
                 return
+            await self._publish_summary(event, handoff)
             await self._dispatch(session, event.tenant_id)
             position, wait = await self._queue_position(session, event.tenant_id, event.event_id)
         await self._announce_wait(event, position, wait)
+
+    async def _publish_summary(self, event: EventEnvelope, handoff: dict) -> None:
+        key = f"handoff-summary:{event.event_id}"
+        await self.rt.producer.publish(
+            ESCALATIONS,
+            EventEnvelope(
+                event_id=derive_event_id(event.event_id, "handoff-summary"),
+                event_type=EventType.HANDOFF_SUMMARY_CREATED,
+                conversation_id=event.conversation_id,
+                tenant_id=event.tenant_id,
+                customer_id=event.customer_id,
+                correlation_id=event.correlation_id,
+                producer_service=self.settings.service_name,
+                payload={"handoff": handoff, "idempotency_key": key},
+            ),
+        )
 
     async def _announce_wait(self, event: EventEnvelope, position: int, wait_seconds: int) -> None:
         minutes = max(1, round(wait_seconds / 60))
@@ -159,9 +180,22 @@ class QueueService:
                 entry.rejected_by = [*(entry.rejected_by or []), entry.offered_to]
                 entry.status, entry.offered_to, entry.offered_at = QUEUE_WAITING, None, None
 
+    async def _raise_expired_waits(self, session, tenant_id: str) -> None:
+        """A conversation that waits past the limit moves ahead of newer ones, once."""
+        cutoff = utcnow() - timedelta(seconds=self.settings.queue_timeout_seconds)
+        for entry in await self._waiting(session, tenant_id):
+            enqueued = _aware(entry.enqueued_at)
+            if entry.timed_out or enqueued is None or enqueued > cutoff:
+                continue
+            entry.timed_out = True
+            entry.priority = max(entry.priority, 4)
+            if not str(entry.reason).startswith("queue_timeout"):
+                entry.reason = f"queue_timeout:{entry.reason}" if entry.reason else "queue_timeout"
+
     async def _dispatch(self, session: AsyncSession, tenant_id: str) -> None:
         """Offer waiting conversations to the best agents, highest priority first."""
         await self._expire_offers(session, tenant_id)
+        await self._raise_expired_waits(session, tenant_id)
         await session.flush()
         waiting = await self._waiting(session, tenant_id)
         agents = await self._agents(session, tenant_id)
@@ -354,6 +388,10 @@ class QueueService:
         )
         await self.rt.producer.publish(AGENT_EVENTS, event)
         await self.rt.producer.publish(
+            AGENT_EVENTS,
+            self._event(entry, EventType.HUMAN_AGENT_ACCEPTED, f"{key}:accepted", correlation_id, event.payload),
+        )
+        await self.rt.producer.publish(
             ANALYTICS, event.model_copy(update={"event_id": derive_event_id(event.event_id, "analytics")})
         )
         await self.rt.publish_notification(
@@ -377,10 +415,10 @@ class QueueService:
             customer_id=entry.customer_id,
             correlation_id=correlation_id,
             producer_service=self.settings.service_name,
-            payload=payload,
+            payload={**payload, "idempotency_key": key},
         )
 
-    async def reject(self, principal: Principal, conversation_id: str) -> dict:
+    async def reject(self, principal: Principal, conversation_id: str, correlation_id: str = "") -> dict:
         async with self.db.session() as session:
             await self.db.lock_tenant(session, "queue", principal.tenant_id)
             entry = await self._open_entry(session, principal.tenant_id, conversation_id)
@@ -388,6 +426,17 @@ class QueueService:
                 raise HTTPException(409, "conversation is not offered to you")
             entry.rejected_by = [*(entry.rejected_by or []), principal.subject]
             entry.status, entry.offered_to, entry.offered_at = QUEUE_WAITING, None, None
+            key = f"{entry.id}:reject:{len(entry.rejected_by or [])}"
+            await self.rt.producer.publish(
+                AGENT_EVENTS,
+                self._event(
+                    entry,
+                    EventType.HUMAN_AGENT_REJECTED,
+                    key,
+                    correlation_id,
+                    {"agent_id": principal.subject, "reason": "rejected"},
+                ),
+            )
             await session.flush()
             await self._dispatch(session, principal.tenant_id)
             result = _entry_dict(entry)
@@ -457,13 +506,15 @@ class QueueService:
             assigned_agent_name="",
             workflow_state=WORKFLOW_WAITING_HUMAN,
         )
+        transferred = {"target_agent_id": target.id, "target_agent_name": target.name}
         await self.rt.producer.publish(
             AGENT_EVENTS,
-            self._event(
-                entry, EventType.AGENT_TRANSFERRED, key, correlation_id,
-                {"target_agent_id": target.id, "target_agent_name": target.name},
-            ),
-        )  # fmt: skip
+            self._event(entry, EventType.AGENT_TRANSFERRED, key, correlation_id, transferred),
+        )
+        await self.rt.producer.publish(
+            AGENT_EVENTS,
+            self._event(entry, EventType.CONVERSATION_TRANSFERRED, f"{key}:named", correlation_id, transferred),
+        )
         await self._system_message(entry, f"You're being transferred to {target.name}.", key, correlation_id)
 
     async def _system_message(self, entry, text: str, key: str, correlation_id: str) -> None:
@@ -492,6 +543,12 @@ class QueueService:
                 {"resolved_by": principal.subject, "agent_name": principal.name},
             )  # fmt: skip
             await self.rt.producer.publish(SESSION_EVENTS, event)
+            await self.rt.producer.publish(
+                SESSION_EVENTS,
+                self._event(
+                    entry, EventType.CONVERSATION_RESOLVED_NAMED, f"{key}:named", correlation_id, event.payload
+                ),
+            )
             await self.rt.publish_notification(
                 tenant_id=entry.tenant_id,
                 recipient_id=entry.customer_id,
@@ -522,6 +579,16 @@ class QueueService:
                 {"escalated_by": principal.subject, "reason": reason},
             )  # fmt: skip
             await self.rt.producer.publish(ESCALATIONS, event)
+            await self.rt.producer.publish(
+                ESCALATIONS,
+                self._event(
+                    entry,
+                    EventType.CONVERSATION_ESCALATED_NAMED,
+                    f"{entry.id}:escalate-named:{entry.priority}",
+                    correlation_id,
+                    event.payload,
+                ),
+            )
             result = _entry_dict(entry)
         await self.rt.publish_audit(
             principal,
@@ -531,6 +598,75 @@ class QueueService:
             reason=reason,
         )
         return result
+
+    async def reassign(
+        self, principal: Principal, conversation_id: str, target_agent_id: str, correlation_id: str
+    ) -> dict:
+        """Move ownership to another agent in this tenant. The row lock stops a double accept."""
+        tenant_id = principal.tenant_id
+        async with self.db.session() as session:
+            await self.db.lock_tenant(session, "queue", tenant_id)
+            entry = await self._open_entry(session, tenant_id, conversation_id)
+            if entry.assigned_to != principal.subject and principal.role != ROLE_ADMIN:
+                raise HTTPException(403, "conversation is not assigned to you")
+            if entry.status not in (QUEUE_ASSIGNED, QUEUE_ESCALATED):
+                raise HTTPException(409, "conversation is not owned by a human agent")
+            target = await session.get(HumanAgent, target_agent_id)
+            if target is None or target.tenant_id != tenant_id or target.id == entry.assigned_to:
+                raise HTTPException(404, "target agent not found")
+            if target.status == STATUS_OFFLINE:
+                raise HTTPException(409, "target agent is offline")
+            workload = await self._workload(session, tenant_id)
+            if workload.get(target.id, 0) >= target.max_concurrent:
+                raise HTTPException(409, "target agent is at capacity")
+            entry.assignment_count += 1
+            entry.status = QUEUE_ASSIGNED
+            entry.assigned_to = target.id
+            entry.assigned_at = utcnow()
+            entry.offered_to, entry.offered_at = None, None
+            key = f"{entry.id}:reassign:{entry.assignment_count}"
+            await self.store.update(
+                tenant_id,
+                conversation_id,
+                assigned_agent_type="human",
+                assigned_agent_id=target.id,
+                assigned_agent_name=target.name,
+                workflow_state=WORKFLOW_HUMAN,
+            )
+            body = {"target_agent_id": target.id, "target_agent_name": target.name, "reassigned_by": principal.subject}
+            await self.rt.producer.publish(
+                AGENT_EVENTS,
+                self._event(entry, EventType.CONVERSATION_TRANSFERRED, key, correlation_id, body),
+            )
+            await self._system_message(entry, f"{target.name} now owns this conversation.", key, correlation_id)
+            result = _entry_dict(entry)
+        await self.rt.publish_audit(
+            principal,
+            "conversation.reassigned",
+            resource=conversation_id,
+            conversation_id=conversation_id,
+            target=target_agent_id,
+        )
+        return result
+
+
+def _handoff_from_event(event: EventEnvelope) -> dict:
+    payload = event.payload
+    sentiment = float(payload.get("sentiment") or 0.0)
+    return build_handoff(
+        tenant_id=event.tenant_id,
+        conversation_id=event.conversation_id or "",
+        customer_id=event.customer_id or "",
+        original_request=str(payload.get("text") or payload.get("summary") or ""),
+        intent=str(payload.get("intent") or "unknown"),
+        virtual_agent=str(payload.get("handler") or "supervisor"),
+        history_summary=str(payload.get("summary") or ""),
+        sentiment=sentiment,
+        frustrated=bool(payload.get("frustrated")),
+        reason=str(payload.get("reason") or "unspecified"),
+        actions_attempted=[str(payload.get("handler") or "supervisor")],
+        timestamp=event.timestamp.isoformat(),
+    )
 
 
 def _entry_dict(e: QueueEntry) -> dict:
@@ -545,7 +681,9 @@ def _entry_dict(e: QueueEntry) -> dict:
         "sentiment": e.sentiment,
         "tier": e.tier,
         "summary": e.summary,
+        "handoff": e.handoff,
         "handler": e.handler,
+        "timed_out": e.timed_out,
         "frustrated": e.frustrated,
         "offered_to": e.offered_to,
         "assigned_to": e.assigned_to,

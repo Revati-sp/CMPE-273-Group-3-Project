@@ -41,6 +41,10 @@ class TransferRequest(BaseModel):
     target_agent_id: str | None = None  # None hands the conversation back to the virtual agents
 
 
+class ReassignRequest(BaseModel):
+    target_agent_id: str = Field(min_length=1, max_length=128)
+
+
 class EscalateRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
@@ -88,9 +92,9 @@ async def accept(
 
 @router.post("/queue/{conversation_id}/reject")
 async def reject(
-    conversation_id: str, principal: Principal = Depends(agent_only), q: QueueService = Depends(queue)
+    conversation_id: str, request: Request, principal: Principal = Depends(agent_only), q: QueueService = Depends(queue)
 ) -> dict:
-    return await q.reject(principal, conversation_id)
+    return await q.reject(principal, conversation_id, request.state.correlation_id)
 
 
 @router.post("/conversations/{conversation_id}/transfer")
@@ -102,6 +106,17 @@ async def transfer(
     q: QueueService = Depends(queue),
 ) -> dict:
     return await q.transfer(principal, conversation_id, body.target_agent_id, request.state.correlation_id)
+
+
+@router.post("/conversations/{conversation_id}/reassign")
+async def reassign(
+    conversation_id: str,
+    body: ReassignRequest,
+    request: Request,
+    principal: Principal = Depends(staff),
+    q: QueueService = Depends(queue),
+) -> dict:
+    return await q.reassign(principal, conversation_id, body.target_agent_id, request.state.correlation_id)
 
 
 @router.post("/conversations/{conversation_id}/resolve")

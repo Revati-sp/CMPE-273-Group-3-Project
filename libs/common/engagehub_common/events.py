@@ -42,7 +42,15 @@ class EventType(StrEnum):
     # chat.escalations
     ESCALATION_REQUESTED = "escalation_requested"
     HANDOFF_REQUESTED = "handoff_requested"
+    HANDOFF_SUMMARY_CREATED = "handoff.summary.created"
     CONVERSATION_ESCALATED = "conversation_escalated"
+    # Names used by the human-escalation workflow. The older snake_case types stay so
+    # existing consumers keep matching them.
+    CONVERSATION_ESCALATED_NAMED = "conversation.escalated"
+    HUMAN_AGENT_ACCEPTED = "human-agent.accepted"
+    HUMAN_AGENT_REJECTED = "human-agent.rejected"
+    CONVERSATION_TRANSFERRED = "conversation.transferred"
+    CONVERSATION_RESOLVED_NAMED = "conversation.resolved"
     # chat.notifications / chat.analytics / chat.audit-events
     NOTIFICATION_REQUESTED = "notification_requested"
     RATING_SUBMITTED = "rating_submitted"

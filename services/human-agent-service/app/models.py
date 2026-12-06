@@ -52,6 +52,7 @@ class QueueEntry(Base):
     sentiment: Mapped[float] = mapped_column(Float, default=0.0)
     tier: Mapped[str] = mapped_column(String(16), default="standard")
     summary: Mapped[str] = mapped_column(Text, default="")
+    handoff: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     handler: Mapped[str] = mapped_column(String(64), default="")
     frustrated: Mapped[bool] = mapped_column(Boolean, default=False)
     offered_to: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -62,6 +63,7 @@ class QueueEntry(Base):
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     assignment_count: Mapped[int] = mapped_column(Integer, default=0)
+    timed_out: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class InternalNote(Base):

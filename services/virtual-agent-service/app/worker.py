@@ -11,18 +11,21 @@ from engagehub_common.llm import LLMProvider
 from engagehub_common.messaging.bus import EventProducer, Record
 from engagehub_common.metrics import (
     AGENT_PROCESSING_SECONDS,
+    AGENT_TASKS_ESCALATED,
     AGENT_TASKS_FAILED,
     AGENT_TASKS_PROCESSED,
     AGENT_TASKS_RECEIVED,
+    AGENT_TASKS_RETRIED,
 )
 from engagehub_common.service import Runtime
 from engagehub_common.session.history import HistoryClient, HistoryUnavailable
 from engagehub_common.session.log import ConversationLog
 from engagehub_common.session.store import WORKFLOW_VIRTUAL, WORKFLOW_WAITING_HUMAN, SessionStore
-from engagehub_common.topics import AGENT_RESPONSES, ESCALATIONS
+from engagehub_common.topics import AGENT_RESPONSES, ESCALATIONS, agent_task_topic
 
 from app.agents import AgentReply, AgentTask, VirtualAgent
 from app.clients import DependencyUnavailable
+from app.contracts import contract_for
 
 log = logging.getLogger(__name__)
 
@@ -51,18 +54,23 @@ class AgentWorker:
             return
         agent_type = self.agent.agent_type
         AGENT_TASKS_RECEIVED.labels(agent_type).inc()
+        if await self._redelivered(event.event_id):
+            AGENT_TASKS_RETRIED.labels(agent_type).inc()
         started = time.perf_counter()
         try:
             outcome = await self._handle_task(event, record)
         except Exception as exc:
             # Counted per attempt: the consumer runner retries, then dead-letters.
             AGENT_TASKS_FAILED.labels(agent_type, type(exc).__name__).inc()
+            log.warning(
+                "agent task failed",
+                extra=self._task_fields(event, outcome="failed", error=type(exc).__name__),
+            )
             raise
         finally:
             AGENT_PROCESSING_SECONDS.labels(agent_type).observe(time.perf_counter() - started)
         AGENT_TASKS_PROCESSED.labels(agent_type, outcome).inc()
-        log.info("agent task processed", extra={"agent_type": agent_type, "outcome": outcome,
-                                                "instance": self.runtime.settings.pod_name})  # fmt: skip
+        log.info("agent task processed", extra=self._task_fields(event, outcome=outcome))
 
     async def _handle_task(self, event: EventEnvelope, _record: Record) -> str:
         state = await self.store.get(event.tenant_id, event.conversation_id)
@@ -87,9 +95,43 @@ class AgentWorker:
                 escalate_reason="dependency_unavailable",
             )
         await self._post_reply(event, reply)
-        if reply.escalate_reason and outcome == "replied":
-            outcome = "escalated"
+        if reply.escalate_reason:
+            AGENT_TASKS_ESCALATED.labels(self.agent.agent_type, reply.escalate_reason).inc()
+            if outcome == "replied":
+                outcome = "escalated"
         return outcome
+
+    def _task_fields(self, event: EventEnvelope, *, outcome: str, error: str | None = None) -> dict:
+        contract = contract_for(self.agent.agent_type)
+        fields = {
+            "agent_type": self.agent.agent_type,
+            "outcome": outcome,
+            "instance": self.runtime.settings.pod_name,
+            "tenant_id": event.tenant_id,
+            "conversation_id": event.conversation_id,
+            "message_id": event.message_id,
+            "event_id": event.event_id,
+            "intent": event.payload.get("intent"),
+            "correlation_id": event.correlation_id,
+            "topic": agent_task_topic(self.agent.agent_type),
+            "consumer_group": contract.consumer_group,
+        }
+        if error:
+            fields["error"] = error
+        return fields
+
+    async def _redelivered(self, event_id: str) -> bool:
+        """True when this event id was already attempted. A crash before commit redelivers it."""
+        redis = self.runtime.redis
+        if redis is None:
+            return False
+        key = f"eh:agent-attempt:{self.agent.agent_type}:{event_id}"
+        try:
+            first = await redis.set(key, "1", ex=7 * 24 * 3600, nx=True)
+        except Exception:
+            log.warning("attempt marker unavailable", extra={"event_id": event_id, "agent_type": self.agent.agent_type})
+            return False
+        return not first
 
     async def _post_reply(self, event: EventEnvelope, reply: AgentReply) -> None:
         # The key is derived from the source message, so a redelivered task reuses the same reply.

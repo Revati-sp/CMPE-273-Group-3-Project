@@ -35,6 +35,16 @@ AGENT_TASKS_FAILED = Counter(
     "engagehub_agent_tasks_failed_total", "Agent task attempts that raised (retried or dead-lettered)",
     ["agent_type", "reason"],
 )  # fmt: skip
+AGENT_TASKS_ESCALATED = Counter(
+    "engagehub_agent_tasks_escalated_total",
+    "Agent tasks handed to a human",
+    ["agent_type", "reason"],
+)
+AGENT_TASKS_RETRIED = Counter(
+    "engagehub_agent_tasks_retried_total",
+    "Agent tasks delivered again after an earlier attempt",
+    ["agent_type"],
+)
 AGENT_PROCESSING_SECONDS = Histogram(
     "engagehub_agent_processing_seconds",
     "Time to handle one agent task",

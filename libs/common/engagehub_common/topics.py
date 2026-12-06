@@ -27,6 +27,8 @@ CONVERSATION_EVENTS_DLQ = "chat.conversation-events.dlq"
 LIVE_SESSION_STATE = "chat.live-session-state"
 # Real virtual-agent responses (EventEnvelope, event_type agent_response), keyed by conversation ID.
 AGENT_RESPONSES = "agent.responses"
+# Product, return, and refund facts. Keyed by tenant ID. At-least-once; consumers dedupe on event_id.
+COMMERCE_EVENTS = "commerce.events"
 
 AGENT_TYPES = (
     "product_advisor",
@@ -84,6 +86,7 @@ TOPIC_SPECS: tuple[TopicSpec, ...] = (
     TopicSpec(CONVERSATION_EVENTS, 12, 14 * _DAY_MS),
     TopicSpec(CONVERSATION_EVENTS_DLQ, 3, 30 * _DAY_MS),
     TopicSpec(LIVE_SESSION_STATE, 12, 0, cleanup_policy="compact"),
+    TopicSpec(COMMERCE_EVENTS, 6, 30 * _DAY_MS),
     # 12 partitions: a consumer group uses at most one replica per partition, and the agent
     # autoscalers go up to 10 replicas. Existing topics keep their count (see README).
     *(TopicSpec(agent_task_topic(a), 12, 3 * _DAY_MS) for a in AGENT_TYPES),

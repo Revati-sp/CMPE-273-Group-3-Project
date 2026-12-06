@@ -57,6 +57,17 @@ class EventType(StrEnum):
     AUDIT_RECORDED = "audit_recorded"
     # chat.dead-letter-events
     DEAD_LETTER = "dead_letter"
+    # commerce.events. Product and order services publish these. Consumers retry, then dead-letter.
+    PRODUCT_CREATED = "product.created"
+    PRODUCT_UPDATED = "product.updated"
+    PRODUCT_INVENTORY_UPDATED = "product.inventory.updated"
+    RETURN_REQUESTED = "return.requested"
+    RETURN_APPROVED = "return.approved"
+    RETURN_REJECTED = "return.rejected"
+    RETURN_ITEM_RECEIVED = "return.item_received"
+    RETURN_CANCELLED = "return.cancelled"
+    REFUND_CREATED = "refund.created"
+    REFUND_COMPLETED = "refund.completed"
 
 
 MESSAGE_EVENT_TYPES = frozenset(

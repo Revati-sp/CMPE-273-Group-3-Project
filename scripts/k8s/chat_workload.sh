@@ -46,10 +46,13 @@ with_secret() {
 validate() {
   local server=0
   [[ "${1:-}" == "--server" ]] && server=1
+  # A private directory per run, so two validations at once never read each other's render.
+  local out
+  out="$(mktemp -d "${TMPDIR:-/tmp}/chat-workload.XXXXXX")"
   for overlay in prod kind; do
     say "Render $overlay"
-    with_secret kubectl kustomize "$(overlay_path $overlay)" > "${TMPDIR:-/tmp}/chat-$overlay.yaml"
-    python3 - "${TMPDIR:-/tmp}/chat-$overlay.yaml" <<'EOF'
+    with_secret kubectl kustomize "$(overlay_path $overlay)" > "$out/chat-$overlay.yaml"
+    python3 - "$out/chat-$overlay.yaml" <<'EOF'
 import sys, yaml
 docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(open(sys.argv[1])) if d}
 dep = docs[("Deployment", "chat-service")]
@@ -65,11 +68,12 @@ print(f"   gateway {cfg['PUBLIC_GATEWAY_URL']}, lease {cfg['LIVE_OWNER_LEASE_SEC
       f"drain grace {cfg['LIVE_DRAIN_GRACE_SECONDS']}s, dev endpoints {cfg['ENABLE_DEV_ENDPOINTS']}")
 EOF
     if command -v kubeconform >/dev/null; then
-      kubeconform -strict -summary -ignore-missing-schemas "${TMPDIR:-/tmp}/chat-$overlay.yaml"
+      kubeconform -strict -summary -ignore-missing-schemas "$out/chat-$overlay.yaml"
     else
       echo "   (kubeconform not installed: schema validation skipped)"
     fi
   done
+  rm -rf "$out"
   say "Static checks"
   (cd "$ROOT/services/chat-service" && python3 -m pytest -q tests/test_k8s_chat_workload.py tests/test_k8s_manifests.py)
   if [[ $server == 1 ]]; then

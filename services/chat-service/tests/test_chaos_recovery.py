@@ -1,7 +1,7 @@
 """Chat recovery after a Chat Service failure, with two pods in one process.
 
-pod-1 and pod-2 are two Chat Service apps sharing one Redis server and one Kafka, as two
-replicas share them in Docker Compose or Kubernetes. Each test follows the demonstration
+pod-1 and pod-2 are two Chat Service apps sharing one Redis server, one Kafka and one
+database, as two replicas share them in Docker Compose or Kubernetes. Each test follows the demonstration
 in scripts/chaos/live_chat_failover.py:
 
   customer starts a conversation -> customer and agent exchange messages -> the customer's
@@ -16,6 +16,7 @@ import fakeredis
 import fakeredis.aioredis
 import pytest
 from app.main import create_app
+from engagehub_common.db import Database
 from engagehub_common.session.store import SessionStore
 from engagehub_common.testing import auth_headers, memory_runtime, token
 from engagehub_common.topics import CHAT_MESSAGES
@@ -27,11 +28,12 @@ from tests.test_live_protocol import ALICE, DANA, TENANT, assign, handshake, nex
 from tests.test_live_session import DownRedis
 from tests.test_reply_stream import recv, wait_for
 
-LEASE = 1.0  # seconds; 15 in production (LIVE_OWNER_LEASE_SECONDS)
+LEASE = 3.0  # seconds; 15 in production (LIVE_OWNER_LEASE_SECONDS). Long enough that a slow CI
+# runner still reaches pod-2 while pod-1's lease is live, so the "busy" step is always seen.
 
 
 @pytest.fixture
-def pods():
+def pods(tmp_path):
     from engagehub_common.messaging.memory import InMemoryKafka
 
     INBOX.clear()
@@ -41,6 +43,9 @@ def pods():
     for name in ("pod-1", "pod-2"):
         redis = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
         runtime = memory_runtime("chat-service", redis=redis, kafka=kafka)
+        # One database for both pods, like the shared PostgreSQL: the replay consumers form one
+        # group with one Redis dedupe, so each event is stored once, by whichever pod reads it first.
+        runtime.db = Database(f"sqlite+aiosqlite:///{tmp_path / 'chat.db'}")
         app = create_app(runtime=runtime, history=KafkaBackedHistory(kafka, SessionStore(redis)), pod_name=name)
         client = TestClient(app)
         client.__enter__()

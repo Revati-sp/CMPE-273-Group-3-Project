@@ -86,6 +86,6 @@ Store calls raise `LiveSessionUnavailable` when Redis cannot be reached. The liv
 | `chat:cursor:{conversation}:{customer}` | string (JSON) | chat-service (reply stream) | Last acknowledged message | `CURSOR_TTL_SECONDS` (7 days) |
 | `chat:delivered:{conversation}:{customer}` | string | chat-service (reply stream) | Highest sequence delivered (validates REST acks) | same |
 | `eh:{workers:global}:heartbeats` | sorted set | virtual agents | Live worker instances per agent type | members age out |
-| `eh:dedupe:{group}:{event_id}` | string | Kafka consumers | Event already processed by a consumer group | 7 days |
+| `eh:dedupe:{group}:{event_id}` | string | Kafka consumers (for example `chat-conversation-events`, [chat-kafka-events.md](chat-kafka-events.md)) | Event already processed by a consumer group | 7 days |
 
 `{t:c}` stands for `{<tenant_id>:<conversation_id>}`. The `chat:*` keys have no braces: each of their operations touches one key, which is cluster-safe without a hash tag.

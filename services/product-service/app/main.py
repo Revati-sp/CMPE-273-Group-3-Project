@@ -4,7 +4,7 @@ from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, Principal, get_princip
 from engagehub_common.commerce import PRODUCT_EVENTS, commerce_event
 from engagehub_common.config import ServiceSettings
 from engagehub_common.events import EventEnvelope, EventType, new_id
-from engagehub_common.messaging.bus import Record
+from engagehub_common.messaging.bus import PublishError, Record
 from engagehub_common.messaging.consumer import NonRetryableError
 from engagehub_common.service import Runtime, create_service_app, get_runtime
 from engagehub_common.topics import COMMERCE_EVENTS
@@ -212,8 +212,24 @@ def _publish(rt: Runtime, event: EventEnvelope):
     return rt.producer.publish(COMMERCE_EVENTS, event)
 
 
-async def _load(session, product_id: str, principal: Principal) -> Product:
+async def _audit(rt: Runtime, principal: Principal, action: str, resource_type: str, resource_id: str) -> None:
+    try:
+        await rt.publish_audit(
+            principal,
+            action,
+            resource=resource_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+    except PublishError:
+        return
+
+
+async def _load(session, product_id: str, principal: Principal, rt: Runtime) -> Product:
     product = await session.get(Product, product_id)
+    if product is not None and product.tenant_id != principal.tenant_id:
+        await _audit(rt, principal, "cross_tenant.rejected", "product", product_id)
+        raise HTTPException(404, "product not found")
     if product is None or product.tenant_id != principal.tenant_id:
         raise HTTPException(404, "product not found")
     if not product.visible and not _sees_hidden(principal):
@@ -334,7 +350,10 @@ async def get_product(
     product_id: str, principal: Principal = Depends(get_principal), rt: Runtime = Depends(get_runtime)
 ) -> dict:
     async with rt.db.session() as session:
-        return _public(await _load(session, product_id, principal))
+        product = await _load(session, product_id, principal, rt)
+        viewed = _public(product)
+    await _audit(rt, principal, "product.viewed", "product", product_id)
+    return viewed
 
 
 @router.get("/products/{product_id}/availability")
@@ -342,7 +361,7 @@ async def availability(
     product_id: str, principal: Principal = Depends(get_principal), rt: Runtime = Depends(get_runtime)
 ) -> dict:
     async with rt.db.session() as session:
-        product = await _load(session, product_id, principal)
+        product = await _load(session, product_id, principal, rt)
         return {"id": product.id, "available": product.stock > 0, "stock": product.stock, "price": product.price}
 
 
@@ -358,7 +377,7 @@ async def update_product(
     if not changes:
         raise HTTPException(422, "no fields to update")
     async with rt.db.session() as session:
-        product = await _load(session, product_id, principal)
+        product = await _load(session, product_id, principal, rt)
         for name, value in changes.items():
             setattr(product, name, value)
         await session.flush()
@@ -386,7 +405,7 @@ async def update_inventory(
     rt: Runtime = Depends(get_runtime),
 ) -> dict:
     async with rt.db.session() as session:
-        product = await _load(session, product_id, principal)
+        product = await _load(session, product_id, principal, rt)
         previous = product.stock
         if previous == body.stock:
             return _public(product)

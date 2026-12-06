@@ -22,6 +22,7 @@ from engagehub_common.messaging.consumer import ConsumerRunner, Handler, RedisDe
 from engagehub_common.messaging.kafka import KafkaEventConsumer, KafkaEventProducer
 from engagehub_common.redis_factory import build_redis
 from engagehub_common.resilience import retry_async
+from engagehub_common.scrub import scrub
 from engagehub_common.telemetry import configure_telemetry
 from engagehub_common.topics import AUDIT_EVENTS, NOTIFICATIONS
 
@@ -73,12 +74,23 @@ class Runtime:
         self.runners.append(runner)
         return runner
 
-    async def publish_audit(self, principal, action: str, *, resource: str = "", **details) -> None:
+    async def publish_audit(
+        self,
+        principal,
+        action: str,
+        *,
+        resource: str = "",
+        resource_type: str = "",
+        resource_id: str = "",
+        actor_type: str = "",
+        **details,
+    ) -> None:
+        safe = scrub(details)
         await self.producer.publish(
             AUDIT_EVENTS,
             EventEnvelope(
                 event_type=EventType.AUDIT_RECORDED,
-                conversation_id=details.pop("conversation_id", None),
+                conversation_id=safe.pop("conversation_id", None),
                 tenant_id=principal.tenant_id,
                 customer_id=principal.customer_id,
                 correlation_id=correlation_id_var.get() or new_id(),
@@ -87,8 +99,12 @@ class Runtime:
                     "action": action,
                     "actor_id": principal.subject,
                     "actor_role": principal.role,
+                    "actor_type": actor_type or principal.role,
                     "resource": resource,
-                    "details": details,
+                    "resource_type": resource_type,
+                    "resource_id": resource_id or resource,
+                    "details": safe,
+                    "metadata": safe,
                 },
             ),
         )

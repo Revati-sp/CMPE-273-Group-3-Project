@@ -6,9 +6,11 @@ import logging
 import httpx
 from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, ROLE_CUSTOMER, Principal, get_principal, issue_token
 from engagehub_common.config import ServiceSettings
-from engagehub_common.events import new_id, utcnow
+from engagehub_common.events import EventEnvelope, EventType, new_id, utcnow
+from engagehub_common.logging_setup import correlation_id_var
 from engagehub_common.messaging.bus import PublishError
 from engagehub_common.service import Runtime, create_service_app, get_runtime
+from engagehub_common.topics import AUDIT_EVENTS
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -68,12 +70,39 @@ def _token_response(user: User, settings: ServiceSettings) -> dict:
     }
 
 
-async def _audit(rt: Runtime, principal: Principal, action: str) -> None:
+async def _audit(rt: Runtime, principal: Principal, action: str, **fields) -> None:
     try:
-        await rt.publish_audit(principal, action, resource=principal.subject)
+        await rt.publish_audit(principal, action, resource=principal.subject, resource_id=principal.subject, **fields)
     except PublishError:
         # Do not lock everyone out because Kafka is down. The failure itself is logged.
         log.warning("audit event not published", extra={"action": action})
+
+
+async def _audit_rejection(rt: Runtime, tenant_id: str, actor_id: str) -> None:
+    """Record a failed login. The password from the request is never copied onto the event."""
+    try:
+        await rt.producer.publish(
+            AUDIT_EVENTS,
+            EventEnvelope(
+                event_type=EventType.AUDIT_RECORDED,
+                tenant_id=tenant_id,
+                correlation_id=correlation_id_var.get() or new_id(),
+                producer_service=rt.settings.service_name,
+                payload={
+                    "action": "authorization.failed",
+                    "actor_id": actor_id,
+                    "actor_role": "anonymous",
+                    "actor_type": "anonymous",
+                    "resource": actor_id,
+                    "resource_type": "session",
+                    "resource_id": actor_id,
+                    "details": {},
+                    "metadata": {},
+                },
+            ),
+        )
+    except PublishError:
+        log.warning("audit event not published", extra={"action": "authorization.failed"})
 
 
 @router.post("/register", status_code=201)
@@ -96,7 +125,9 @@ async def register(body: RegisterRequest, request: Request, rt: Runtime = Depend
         if existing is not None:
             raise HTTPException(409, "email already registered for this tenant")
         session.add(user)
-    await _audit(rt, Principal(user.id, user.tenant_id, user.role, user.name, user.id), "user.registered")
+    principal = Principal(user.id, user.tenant_id, user.role, user.name, user.id)
+    await _audit(rt, principal, "user.registered", resource_type="customer")
+    await _audit(rt, principal, "customer.created", resource_type="customer")
     return _token_response(user, rt.settings)
 
 
@@ -109,6 +140,7 @@ async def login(body: LoginRequest, rt: Runtime = Depends(get_runtime)) -> dict:
     stored = user.password_hash if user else _DUMMY_HASH
     valid = await asyncio.to_thread(verify_password, body.password, stored)
     if user is None or not valid:
+        await _audit_rejection(rt, body.tenant_id, body.email.lower())
         raise HTTPException(401, "invalid credentials")
     principal = Principal(
         user.id, user.tenant_id, user.role, user.name, user.id if user.role == ROLE_CUSTOMER else None

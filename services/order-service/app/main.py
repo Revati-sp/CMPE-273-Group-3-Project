@@ -6,7 +6,7 @@ from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, ROLE_SERVICE, Principa
 from engagehub_common.commerce import ORDER_EVENTS, commerce_event
 from engagehub_common.config import ServiceSettings
 from engagehub_common.events import EventEnvelope, EventType, new_id, utcnow
-from engagehub_common.messaging.bus import Record
+from engagehub_common.messaging.bus import PublishError, Record
 from engagehub_common.messaging.consumer import NonRetryableError
 from engagehub_common.service import Runtime, create_service_app, get_runtime
 from engagehub_common.topics import COMMERCE_EVENTS
@@ -204,8 +204,24 @@ async def _publish(rt: Runtime, request: Request, principal: Principal, event_ty
     )
 
 
-async def _load_order(session, order_id: str, principal: Principal) -> Order:
+async def _audit(rt: Runtime, principal: Principal, action: str, resource_type: str, resource_id: str) -> None:
+    try:
+        await rt.publish_audit(
+            principal,
+            action,
+            resource=resource_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+    except PublishError:
+        return
+
+
+async def _load_order(session, order_id: str, principal: Principal, rt: Runtime) -> Order:
     order = await session.get(Order, order_id)
+    if order is not None and order.tenant_id != principal.tenant_id:
+        await _audit(rt, principal, "cross_tenant.rejected", "order", order_id)
+        raise HTTPException(404, "order not found")
     if order is None or order.tenant_id != principal.tenant_id or not _may_access(principal, order.customer_id):
         raise HTTPException(404, "order not found")
     return order
@@ -239,7 +255,9 @@ async def get_order(
     order_id: str, principal: Principal = Depends(get_principal), rt: Runtime = Depends(get_runtime)
 ) -> dict:
     async with rt.db.session() as session:
-        return _order(await _load_order(session, order_id, principal))
+        viewed = _order(await _load_order(session, order_id, principal, rt))
+    await _audit(rt, principal, "order.viewed", "order", order_id)
+    return viewed
 
 
 @router.post("/orders/{order_id}/returns", status_code=201)
@@ -255,7 +273,7 @@ async def create_return(
     """A retry with the same Idempotency-Key returns the original request (200, not 201)."""
     async with rt.db.session() as session:
         await rt.db.lock_tenant(session, "returns", principal.tenant_id)
-        order = await _load_order(session, order_id, principal)
+        order = await _load_order(session, order_id, principal, rt)
         if order.status != "delivered":
             raise HTTPException(409, "only delivered orders can be returned")
         if order.payment_status != "paid":

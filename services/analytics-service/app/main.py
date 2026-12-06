@@ -7,7 +7,15 @@ from engagehub_common.config import ServiceSettings
 from engagehub_common.events import EventEnvelope, EventType, utcnow
 from engagehub_common.messaging.bus import Record
 from engagehub_common.service import Runtime, create_service_app, get_runtime
-from engagehub_common.topics import ANALYTICS, CHAT_MESSAGES, ESCALATIONS, SESSION_EVENTS
+from engagehub_common.topics import (
+    AGENT_EVENTS,
+    ANALYTICS,
+    CHAT_MESSAGES,
+    COMMERCE_EVENTS,
+    DEAD_LETTER,
+    ESCALATIONS,
+    SESSION_EVENTS,
+)
 from fastapi import APIRouter, Depends, FastAPI, Query
 from sqlalchemy import BigInteger, Date, Float, String, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -21,7 +29,7 @@ class Base(DeclarativeBase):
 
 
 class ProcessedEvent(Base):
-    """Written in the same transaction as the counters, so each event counts exactly once."""
+    """Written in the same transaction as the counters, so a second delivery of an event id does not add to them."""
 
     __tablename__ = "processed_events"
 
@@ -51,8 +59,12 @@ def metrics_for(event: EventEnvelope) -> list[tuple[str, str, float]]:
             return [("messages", event.event_type.value, 1)]
         case EventType.AGENT_ROUTED:
             out = [("intents", payload.get("intent", "unknown"), 1)]
+            agent = payload.get("agent", "unknown")
+            out.append(("messages_by_agent", agent, 1))
             if not payload.get("escalated"):
-                out.append(("routed_to_agent", payload.get("agent", "unknown"), 1))
+                out.append(("routed_to_agent", agent, 1))
+            if "response_seconds" in payload:
+                out.append(("response_seconds", "", float(payload["response_seconds"])))
             return out
         case EventType.HANDOFF_REQUESTED:
             return [("escalations", payload.get("reason", "unknown").split(":")[0], 1)]
@@ -67,7 +79,38 @@ def metrics_for(event: EventEnvelope) -> list[tuple[str, str, float]]:
             return [("session_migrations", "", 1)]
         case EventType.SESSION_REPLAYED:
             return [("messages_replayed", payload.get("source", "unknown"), float(payload.get("count", 0)))]
+        case (
+            EventType.RETURN_REQUESTED
+            | EventType.RETURN_APPROVED
+            | EventType.RETURN_REJECTED
+            | EventType.RETURN_CANCELLED
+            | EventType.RETURN_ITEM_RECEIVED
+            | EventType.REFUND_CREATED
+            | EventType.REFUND_COMPLETED
+        ):
+            return [("commerce", event.event_type.value, 1)]
+        case EventType.NOTIFICATION_OUTCOME:
+            status = payload.get("status", "unknown")
+            if status == "sent":
+                return [("notifications_sent", payload.get("kind", ""), 1)]
+            if status == "failed":
+                return [("retries", payload.get("kind", ""), 1)]
+            if status == "dead-lettered":
+                return [("notifications_dead", payload.get("kind", ""), 1)]
+            return []
+        case EventType.DEAD_LETTER:
+            return [("dead_letters", payload.get("source_topic", ""), 1)]
     return []
+
+
+async def _add(session, tenant_id: str, day: date, metric: str, dimension: str, value: float) -> None:
+    key = {"tenant_id": tenant_id, "day": day, "metric": metric, "dimension": dimension}
+    row = await session.get(DailyMetric, key)
+    if row is None:
+        row = DailyMetric(**key, count=0, total=0.0)
+        session.add(row)
+    row.count += 1
+    row.total += value
 
 
 class AnalyticsConsumer:
@@ -82,15 +125,10 @@ class AnalyticsConsumer:
         async with self.rt.db.session() as session:
             await self.rt.db.lock_tenant(session, "analytics", event.tenant_id)
             if not await self.rt.db.insert_ignore(session, ProcessedEvent, {"event_id": event.event_id}):
+                await _add(session, event.tenant_id, day, "duplicates_prevented", "", 1)
                 return
             for metric, dimension, value in metrics:
-                key = {"tenant_id": event.tenant_id, "day": day, "metric": metric, "dimension": dimension}
-                row = await session.get(DailyMetric, key)
-                if row is None:
-                    row = DailyMetric(**key, count=0, total=0.0)
-                    session.add(row)
-                row.count += 1
-                row.total += value
+                await _add(session, event.tenant_id, day, metric, dimension, value)
 
 
 @router.get("/analytics/overview")
@@ -146,7 +184,22 @@ async def overview(
         "ratings_count": ratings,
         "average_rating": round(total("ratings") / ratings, 2) if ratings else None,
         "session_migrations": int(total("session_migrations")),
+        "session_handovers": int(total("session_migrations")),
         "messages_replayed": int(total("messages_replayed")),
+        "messages_by_agent": breakdown("messages_by_agent"),
+        "average_response_seconds": (
+            round(total("response_seconds") / count("response_seconds"), 2) if count("response_seconds") else None
+        ),
+        "order_return_events": int(total("commerce")),
+        "retry_count": int(total("retries")),
+        "dead_letter_count": int(total("dead_letters")),
+        "failed_events": int(total("dead_letters")),
+        "duplicates_prevented": int(total("duplicates_prevented")),
+        "notification_success_rate": (
+            round(total("notifications_sent") / (total("notifications_sent") + total("notifications_dead")), 3)
+            if total("notifications_sent") or total("notifications_dead")
+            else None
+        ),
         "messages_per_day": dict(sorted(daily.items())),
     }
 
@@ -156,9 +209,9 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
         await rt.db.create_schema(Base)
-        # ProcessedEvent gives transactional exactly-once counting, so Redis dedupe is not used.
+        # The processed_events primary key makes a redelivery idempotent. Redis dedupe is not used.
         rt.add_consumer(
-            [ANALYTICS, CHAT_MESSAGES, SESSION_EVENTS, ESCALATIONS],
+            [ANALYTICS, CHAT_MESSAGES, SESSION_EVENTS, ESCALATIONS, AGENT_EVENTS, COMMERCE_EVENTS, DEAD_LETTER],
             GROUP,
             AnalyticsConsumer(rt).handle_event,
             dedupe=False,

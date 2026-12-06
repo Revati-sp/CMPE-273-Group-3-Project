@@ -317,6 +317,8 @@ async def _customer_message(websocket, hub: ReplyHub, conn, principal: Principal
             content=frame.content,
             timestamp=utcnow(),
             correlation_id=new_id(),
+            client_message_id=frame.client_message_id,
+            event_type="customer_message",
         )
     except TRANSIENT_ERRORS:
         await _error(websocket, "temporarily_unavailable", True, "message not saved, resend it",

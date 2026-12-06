@@ -28,17 +28,29 @@ class ChatConversation(ReplyBase):
 
 
 class ChatMessage(ReplyBase):
+    """One accepted message. Rows are only inserted, never updated or deleted.
+
+    The message text is stored in ``content`` (exposed as ``message_text`` by MessageLog).
+    The column keeps its original name so that pods running the previous version keep
+    working during a rolling update.
+    """
+
     __tablename__ = "chat_messages"
     __table_args__ = (
         UniqueConstraint("conversation_id", "sequence_number", name="uq_chat_messages_conversation_sequence"),
         UniqueConstraint("message_id", name="uq_chat_messages_message_id"),
+        # Several NULLs are allowed (agent replies have no client_message_id); a non-null
+        # client_message_id can appear once per conversation, which makes client retries idempotent.
+        UniqueConstraint("conversation_id", "client_message_id", name="uq_chat_messages_conversation_client"),
         Index("ix_chat_messages_conversation_sequence", "conversation_id", "sequence_number"),
     )
 
     id: Mapped[int] = mapped_column(Integer().with_variant(BigInteger, "postgresql"), primary_key=True)
     message_id: Mapped[str] = mapped_column(String(64))
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     conversation_id: Mapped[str] = mapped_column(String(64))
     tenant_id: Mapped[str] = mapped_column(String(64), default="")
+    event_type: Mapped[str] = mapped_column(String(32), default="")
     customer_id: Mapped[str] = mapped_column(String(128), default="")
     sequence_number: Mapped[int] = mapped_column(BigInteger)
     sender_type: Mapped[str] = mapped_column(String(32))
@@ -57,6 +69,14 @@ _MIGRATIONS = (
     "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS customer_id VARCHAR(128) NOT NULL DEFAULT ''",
     "UPDATE chat_messages AS m SET tenant_id = c.tenant_id, customer_id = c.customer_id "
     "FROM chat_conversations AS c WHERE m.conversation_id = c.conversation_id AND m.tenant_id = ''",
+    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS client_message_id VARCHAR(64)",
+    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS event_type VARCHAR(32) NOT NULL DEFAULT ''",
+    "UPDATE chat_messages SET event_type = CASE sender_type WHEN 'customer' THEN 'customer_message' "
+    "WHEN 'human_agent' THEN 'human_message' WHEN 'system' THEN 'system_message' ELSE 'agent_message' END "
+    "WHERE event_type = ''",
+    # On a new database this index already exists (it backs the unique constraint), so this is a no-op.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_messages_conversation_client "
+    "ON chat_messages (conversation_id, client_message_id)",
 )
 
 

@@ -6,6 +6,7 @@ import asyncio
 import logging
 
 from engagehub_common.auth import TokenError, verify_token
+from engagehub_common.events import new_id
 from engagehub_common.logging_setup import bind_event_context
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
@@ -26,6 +27,7 @@ from app.live_protocol import (
     parse_json,
     parse_session,
 )
+from app.live_session import ROLE_AGENT, ROLE_CUSTOMER, LiveSessionTracker
 from app.protocol import HelloFrame
 
 log = logging.getLogger(__name__)
@@ -106,10 +108,12 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.")
         return
 
+    session.tracker = await start_tracking(websocket, core, conn, session, endpoint, principal)
     clean = False
     try:
         while not conn.closed:
             text = await websocket.receive_text()
+            await session.tracker.heartbeat()
             await handle(core, conn, session, text)
     except WebSocketDisconnect as exc:
         clean = exc.code in (1000, 1001)
@@ -117,7 +121,35 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         log.warning("live-chat connection dropped", extra={"error": repr(exc)})
         await _reject(websocket, 1013, "temporarily_unavailable", "Reconnect shortly.")
     finally:
+        await session.tracker.disconnect(clean=clean)
         await core.close_connection(conn, clean=clean)
+
+
+async def start_tracking(websocket, core: ChatCore, conn, session: LiveSession, endpoint: str, principal):
+    """Claim the Redis session, record what the opening replay delivered, resend buffered frames."""
+    settings = websocket.app.state.settings
+    tracker = LiveSessionTracker(
+        websocket.app.state.live_sessions,
+        session.tenant_id,
+        session.conversation_id,
+        role=ROLE_CUSTOMER if endpoint == "customer" else ROLE_AGENT,
+        pod=core.pod,
+        connection_id=new_id(),
+        participant_id=principal.subject,
+        heartbeat_interval=settings.live_heartbeat_seconds,
+    )
+    await tracker.claim()
+    for sequence, message_id in session.sent_before_claim:
+        await tracker.delivered(sequence, message_id)
+    session.sent_before_claim.clear()
+    for sequence, frame in await tracker.drain():
+        # Frames whose send failed on an earlier socket. Usually the replay already resent them.
+        if sequence not in conn.sent:
+            conn.sent.add(sequence)
+            await session.send({**frame, "replayed": True})
+            await tracker.delivered(sequence, frame["message_id"])
+    await tracker.activate()
+    return tracker
 
 
 async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
@@ -136,6 +168,7 @@ async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
     errors_before = session.errors_seen
     await core.handle_frame(conn, core_frame)
     if isinstance(frame, AcknowledgedFrame) and session.errors_seen == errors_before:
+        await session.tracker.acknowledge(frame.sequence_number, frame.message_id)
         await session.send(
             session.envelope(
                 "acknowledged",

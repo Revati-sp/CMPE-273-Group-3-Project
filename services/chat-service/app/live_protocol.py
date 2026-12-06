@@ -214,6 +214,10 @@ class LiveSession:
         self.sender_type = SENDER_TYPE_FOR_ROLE[principal.role]
         self.lifecycle = "connect"  # "connect" or "reconnect": names the frames of the current (re)synchronisation
         self.errors_seen = 0
+        # Redis session state (app/live_session.py). Until the connection has claimed the
+        # session, messages sent during the opening replay are remembered here.
+        self.tracker = None
+        self.sent_before_claim: list[tuple[int, str]] = []
 
     # Server -> client
 
@@ -259,7 +263,18 @@ class LiveSession:
                 )
             )
         elif kind == "message":
-            await self.send(self._message(frame))
+            message = self._message(frame)
+            try:
+                await self.send(message)
+            except Exception:
+                # The socket broke: keep the frame for the reconnect instead of losing it silently.
+                if self.tracker is not None:
+                    await self.tracker.buffer(message["sequence_number"], message)
+                raise
+            if self.tracker is None:
+                self.sent_before_claim.append((message["sequence_number"], message["message_id"]))
+            else:
+                await self.tracker.delivered(message["sequence_number"], message["message_id"])
         elif kind == "replay_complete":
             await self.send(
                 self.envelope(
@@ -301,6 +316,8 @@ class LiveSession:
             )
         elif kind == "pong":
             await self.send(self.envelope("pong"))
+        elif kind == "state" and frame.get("event_type") == "conversation_resolved" and self.tracker is not None:
+            await self.tracker.close()
         # "state" frames (assignment changes) are not part of this protocol: the same changes
         # arrive as system messages ("Alice has joined the conversation") on the log.
 

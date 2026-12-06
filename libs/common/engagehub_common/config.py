@@ -53,6 +53,11 @@ class ServiceSettings(BaseSettings):
     session_snapshot_ttl_seconds: int = 24 * 3600
     session_lease_seconds: int = 15  # an owner that stops renewing is presumed gone after this
     session_lease_renew_seconds: float = 5.0
+    # Live-chat session state in Redis (chat-service, app/live_session.py)
+    live_session_ttl_seconds: int = 3600
+    live_session_closed_ttl_seconds: int = 300
+    live_heartbeat_seconds: float = 10.0
+    live_pending_buffer_max: int = 200
 
     @field_validator("jwt_secret")
     @classmethod

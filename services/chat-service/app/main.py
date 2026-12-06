@@ -29,6 +29,7 @@ from redis.exceptions import RedisError
 
 from app.core import ChatCore, ConnectionRejected
 from app.live_api import router as live_router
+from app.live_session import LiveSessionStore
 from app.protocol import CLOSE_UNAUTHORIZED, HelloFrame
 from app.replies.api import router as replies_router
 from app.replies.consumer import TRANSIENT_ERRORS, AgentResponseConsumer, ReplyConsumer
@@ -163,6 +164,7 @@ def create_app(runtime: Runtime | None = None, history=None, pod_name: str | Non
         if history is None:
             rt.shutdown.append(client.close)
         setup_reply_stream(app, rt, pod_name or settings.pod_name, platform_sessions=store)
+        setup_live_sessions(app, rt)
 
     app = create_service_app(
         "EngageHub Chat Service", settings, runtime=runtime, kafka=True, redis=True, db=True, setup=setup
@@ -171,6 +173,17 @@ def create_app(runtime: Runtime | None = None, history=None, pod_name: str | Non
     app.include_router(replies_router)
     app.include_router(live_router)
     return app
+
+
+def setup_live_sessions(app: FastAPI, rt: Runtime) -> None:
+    """Redis session state for the live-chat endpoints (app/live_session.py)."""
+    settings = rt.settings
+    app.state.live_sessions = LiveSessionStore(
+        rt.redis,
+        ttl_seconds=settings.live_session_ttl_seconds,
+        closed_ttl_seconds=settings.live_session_closed_ttl_seconds,
+        pending_max=settings.live_pending_buffer_max,
+    )
 
 
 def setup_reply_stream(app: FastAPI, rt: Runtime, pod: str, platform_sessions: SessionStore | None = None) -> None:

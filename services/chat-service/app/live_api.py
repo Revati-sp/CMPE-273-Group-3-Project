@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import time
 
-from engagehub_common.auth import TokenError, verify_token
+from engagehub_common.auth import ROLE_CUSTOMER as PRINCIPAL_CUSTOMER
+from engagehub_common.auth import Principal, TokenError, get_principal, verify_token
 from engagehub_common.events import new_id
 from engagehub_common.logging_setup import bind_event_context
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from redis.exceptions import RedisError
 
+from app.conversation_events import contiguous
 from app.core import ChatCore, ConnectionRejected
+from app.live_metrics import LIVE_HANDOVERS, LIVE_RECOVERY, LIVE_REPLAYED
 from app.live_protocol import (
     CLOSE_BAD_REQUEST,
     CLOSE_FORBIDDEN,
@@ -29,7 +34,7 @@ from app.live_protocol import (
     parse_json,
     parse_session,
 )
-from app.live_session import ROLE_AGENT, ROLE_CUSTOMER, LiveSessionTracker
+from app.live_session import ROLE_AGENT, ROLE_CUSTOMER, LiveSessionTracker, LiveSessionUnavailable
 from app.protocol import HelloFrame
 
 log = logging.getLogger(__name__)
@@ -47,6 +52,78 @@ async def customer_socket(websocket: WebSocket, tenant_id: str, conversation_id:
 @router.websocket("/ws/agent/{tenant_id}/{conversation_id}")
 async def agent_socket(websocket: WebSocket, tenant_id: str, conversation_id: str) -> None:
     await serve(websocket, "agent", tenant_id, conversation_id)
+
+
+@router.get("/live/{tenant_id}/{conversation_id}/status")
+async def recovery_status(
+    tenant_id: str, conversation_id: str, request: Request, principal: Principal = Depends(get_principal)
+) -> dict:
+    """Who owns the conversation, whether its lease is live, the latest handover, the cursor and
+    what replay can serve. Read by scripts/chaos/live_chat_failover.py; customers see only their own."""
+    state = request.app.state
+    core: ChatCore = state.core
+    if principal.tenant_id != tenant_id:
+        raise HTTPException(404, "conversation not found")
+    try:
+        session = await core._load_session(tenant_id, conversation_id)
+    except ConnectionRejected as exc:
+        raise HTTPException(404 if exc.code == 4404 else 503, exc.reason) from exc
+    except (RedisError, OSError) as exc:
+        raise HTTPException(503, "session store unavailable") from exc
+    if principal.role == PRINCIPAL_CUSTOMER and principal.subject != session.customer_id:
+        raise HTTPException(404, "conversation not found")
+
+    store = state.live_sessions
+    now = store.clock()
+    try:
+        live = await store.get(tenant_id, conversation_id)
+        redis_available = True
+    except LiveSessionUnavailable:
+        live, redis_available = None, False
+    replay = state.kafka_replay
+    cursor = await replay.cursor(tenant_id, conversation_id)
+    stored = await replay.store.after(tenant_id, conversation_id, 0)
+    history = [row for row in await state.handover_log.history(conversation_id) if row.tenant_id == tenant_id]
+    owner = None
+    if live is not None:
+        lease_ms = max(0, int((live.owner_lease_expires_at - now) * 1000)) if live.owner_lease_expires_at else 0
+        owner = {
+            "pod": live.owner_pod,
+            "generation": live.owner_generation,
+            "lease_live": lease_ms > 0,
+            "lease_remaining_ms": lease_ms,
+            "seconds_since_owner_heartbeat": round(now - live.owner_heartbeat, 3) if live.owner_heartbeat else None,
+            "previous_pod": live.previous_owner_pod,
+        }
+    return {
+        "tenant_id": tenant_id,
+        "conversation_id": conversation_id,
+        "served_by": core.pod,
+        "redis_available": redis_available,
+        "state": live.state if live else None,
+        "owner": owner,
+        "customer_state": live.customer_state if live else None,
+        "handover": live.handover if live else {},
+        "cursor": {
+            "last_acknowledged_sequence": cursor.sequence,
+            "source": cursor.source,
+            "last_delivered_sequence": live.last_delivered_sequence if live else None,
+            "unacknowledged": len(live.unacknowledged_message_ids) if live else None,
+        },
+        "head_sequence": session.seq,
+        "replay_store": {
+            "events": len(stored),
+            "contiguous_through": len(contiguous(stored, 0)),
+        },
+        "handover_history": [
+            {"from_pod": r.from_pod, "to_pod": r.to_pod, "from_generation": r.from_generation,
+             "to_generation": r.to_generation, "reason": r.reason, "state": r.state,
+             "replayed_count": r.replayed_count, "error": r.error,
+             "started_at": r.started_at.isoformat() if r.started_at else None,
+             "completed_at": r.completed_at.isoformat() if r.completed_at else None}
+            for r in history
+        ],
+    }  # fmt: skip
 
 
 async def _reject(websocket: WebSocket, code: int, error: str, detail: str = "", **extra) -> None:
@@ -117,6 +194,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         await resume_from_cursor(websocket, core, principal, hello)
     tracker = new_tracker(websocket, core, session, endpoint, principal)
     claim = await tracker.claim()
+    claimed_at = time.monotonic()
     if claim is not None and not claim.claimed:
         await _reject(websocket, 1013, "ownership_busy", retryable=True, retry_after_ms=claim.retry_after_ms,
                       owner_pod=claim.previous_owner_pod)  # fmt: skip
@@ -143,13 +221,19 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         raise
 
     clean = False
+    renewer = None
     try:
         await finish_recovery(conn, session, tracker)
+        LIVE_REPLAYED.inc(session.replayed_count)
         if tracker.superseded:
             # A newer generation claimed the conversation while this replay ran.
             await session.reject_stale(conn)
         elif claim is not None and claim.handover:
             await handover_log.completed(conversation_id, claim.generation, session.replayed_count)
+            LIVE_HANDOVERS.labels(claim.reason, "completed").inc()
+            LIVE_RECOVERY.observe(time.monotonic() - claimed_at)
+        if tracker.owns_cursor:
+            renewer = asyncio.create_task(renew_lease(tracker, session, conn), name="live-lease-renewal")
         while not conn.closed:
             text = await websocket.receive_text()
             await tracker.heartbeat()
@@ -160,8 +244,30 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         log.warning("live-chat connection dropped", extra={"error": repr(exc)})
         await _reject(websocket, 1013, "temporarily_unavailable", "Reconnect shortly.", retryable=True)
     finally:
+        if renewer is not None:
+            renewer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await renewer
         await tracker.disconnect(clean=clean)
         await core.close_connection(conn, clean=clean)
+
+
+def renewal_interval(tracker: LiveSessionTracker) -> float:
+    """Renew well inside the lease, so one missed renewal does not lose it."""
+    return max(0.05, min(tracker.heartbeat_interval, tracker.store.lease_seconds / 3))
+
+
+async def renew_lease(tracker: LiveSessionTracker, session: LiveSession, conn) -> None:
+    """The owner's heartbeat, independent of client traffic: the lease lives exactly as long as
+    this pod keeps running and reaching Redis. A paused, partitioned or crashed pod stops
+    renewing, its lease expires, and another pod may claim the conversation. If this pod
+    finds it was fenced meanwhile (for example after a pause), it closes the socket."""
+    while not conn.closed:
+        await asyncio.sleep(renewal_interval(tracker))
+        await tracker.heartbeat(force=True)
+        if tracker.superseded:
+            await session.reject_stale(conn)
+            return
 
 
 async def resume_from_cursor(websocket, core: ChatCore, principal, hello: HelloFrame) -> None:
@@ -200,6 +306,8 @@ def new_tracker(websocket, core: ChatCore, session: LiveSession, endpoint: str, 
 
 async def recovery_failed(tracker: LiveSessionTracker, handover_log, claim, error: str) -> None:
     """The claim succeeded but the connection could not be opened: record it and let go of the lease."""
+    if claim is not None and claim.handover:
+        LIVE_HANDOVERS.labels(claim.reason, "failed").inc()
     if tracker.owns_cursor:
         await tracker.fail(error)
         if claim is not None and claim.handover:

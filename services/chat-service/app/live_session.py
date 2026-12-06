@@ -40,6 +40,8 @@ from dataclasses import dataclass, field
 from engagehub_common.events import utcnow
 from redis.exceptions import RedisError
 
+from app.live_metrics import LIVE_CLAIMS, LIVE_HANDOVERS, LIVE_OWNER_GAP, LIVE_STALE_REJECTIONS
+
 log = logging.getLogger(__name__)
 
 UNAVAILABLE = (RedisError, OSError, TimeoutError)
@@ -86,6 +88,8 @@ if existed == 0 then
     'agent_state', 'disconnected')
 end
 local now = tonumber(ARGV[4])
+-- The owner's own last sign of life (agents also update last_heartbeat).
+local previous_heartbeat = redis.call('HGET', KEYS[1], 'owner_heartbeat') or '0'
 local state = redis.call('HGET', KEYS[1], 'state')
 local owner = redis.call('HGET', KEYS[1], 'owner_pod') or ''
 local generation = tonumber(redis.call('HGET', KEYS[1], 'owner_generation') or '0')
@@ -96,7 +100,7 @@ if ARGV[1] == 'customer' then
   -- Another pod holds a live lease: refuse, so two pods never own the conversation.
   if state ~= 'closed' and owner ~= '' and owner ~= ARGV[2] and lease > now then
     return {'busy', tostring(generation), state, owner, tostring(math.ceil((lease - now) * 1000)),
-      tostring(existed), state, ''}
+      tostring(existed), state, '', previous_heartbeat}
   end
   generation = generation + 1
   if state ~= 'closed' then
@@ -115,14 +119,14 @@ if ARGV[1] == 'customer' then
   redis.call('HSET', KEYS[1], 'owner_pod', ARGV[2], 'owner_generation', generation,
     'owner_lease_expires_at', now + tonumber(ARGV[10]), 'previous_owner_pod', owner,
     'customer_state', 'connected', 'customer_connection_id', ARGV[3], 'customer_pod', ARGV[2],
-    'customer_id', ARGV[9], 'state', new_state)
+    'customer_id', ARGV[9], 'state', new_state, 'owner_heartbeat', ARGV[4])
 else
   redis.call('HSET', KEYS[1], 'agent_state', 'connected', 'agent_connection_id', ARGV[3],
     'agent_pod', ARGV[2], 'agent_id', ARGV[9])
 end
 redis.call('HSET', KEYS[1], 'last_heartbeat', ARGV[4], 'last_heartbeat_at', ARGV[5], 'updated_at', ARGV[5])
 expire_all(ARGV[6])
-return {'claimed', tostring(generation), state, owner, '0', tostring(existed), new_state, reason}
+return {'claimed', tostring(generation), state, owner, '0', tostring(existed), new_state, reason, previous_heartbeat}
 """
 )
 
@@ -245,7 +249,8 @@ if redis.call('HGET', KEYS[1], ARGV[1] .. '_connection_id') ~= ARGV[2] then retu
 if ARGV[1] == 'customer' then
   if redis.call('HGET', KEYS[1], 'owner_generation') ~= ARGV[6] then return 'stale' end
   -- The owner's lease lives as long as its customer is active.
-  redis.call('HSET', KEYS[1], 'owner_lease_expires_at', tonumber(ARGV[3]) + tonumber(ARGV[7]))
+  redis.call('HSET', KEYS[1], 'owner_lease_expires_at', tonumber(ARGV[3]) + tonumber(ARGV[7]),
+    'owner_heartbeat', ARGV[3])
 end
 redis.call('HSET', KEYS[1], 'last_heartbeat', ARGV[3], 'last_heartbeat_at', ARGV[4])
 expire_all(ARGV[5])
@@ -300,6 +305,7 @@ class Claim:
     state: str
     reason: str = ""  # for a handover: released, lease_expired or recovery_retry
     retry_after_ms: int = 0  # for busy: when the current owner's lease ends
+    previous_heartbeat: float = 0.0  # Unix time of the last heartbeat before this claim
 
     @property
     def claimed(self) -> bool:
@@ -334,6 +340,7 @@ class LiveSessionState:
     last_delivered_sequence: int
     last_heartbeat: float
     owner_lease_expires_at: float = 0.0
+    owner_heartbeat: float = 0.0
     handover: dict = field(default_factory=dict)
     unacknowledged_message_ids: list[str] = field(default_factory=list)
     pending_count: int = 0
@@ -395,6 +402,7 @@ class LiveSessionStore:
             existed=result[5] == "1",
             state=result[6],
             reason=result[7],
+            previous_heartbeat=float(result[8] or 0),
         )
 
     async def complete(self, tenant_id: str, conversation_id: str, generation: int) -> str:
@@ -502,6 +510,7 @@ class LiveSessionStore:
             last_delivered_sequence=int(raw.get("last_delivered_sequence", 0)),
             last_heartbeat=float(raw.get("last_heartbeat", 0)),
             owner_lease_expires_at=float(raw.get("owner_lease_expires_at", 0)),
+            owner_heartbeat=float(raw.get("owner_heartbeat", 0)),
             handover={k.removeprefix("handover_"): raw[k] for k in HANDOVER_FIELDS if raw.get(k)},
             unacknowledged_message_ids=list(ids),
             pending_count=int(pending_count),
@@ -564,6 +573,7 @@ class LiveSessionTracker:
     def _check(self, status: str, action: str) -> None:
         if status == "stale" and not self.superseded:
             self.superseded = True
+            LIVE_STALE_REJECTIONS.labels(action).inc()
             log.warning(
                 "stale owner rejected",
                 extra={"conversation_id": self.conversation_id, "action": action, "generation": self.generation,
@@ -580,8 +590,14 @@ class LiveSessionTracker:
             self._unavailable("claim")
             return None
         self.available = True
+        if self.role == ROLE_CUSTOMER:
+            LIVE_CLAIMS.labels(claim.status).inc()
         if self.role == ROLE_CUSTOMER and claim.claimed:
             self.generation = claim.generation
+        if claim.handover:
+            LIVE_HANDOVERS.labels(claim.reason, "started").inc()
+            if claim.previous_heartbeat > 0:
+                LIVE_OWNER_GAP.labels(claim.reason).observe(max(0.0, self.store.clock() - claim.previous_heartbeat))
         self._last_heartbeat = time.monotonic()
         log.info(
             "conversation claimed by new pod" if claim.handover else f"live session {claim.status}",

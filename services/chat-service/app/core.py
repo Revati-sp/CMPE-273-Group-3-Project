@@ -135,6 +135,7 @@ def message_frame(event: EventEnvelope, *, replayed: bool = False) -> dict:
         "conversation_id": event.conversation_id,
         "event_type": event.event_type.value,
         "text": event.payload.get("text", ""),
+        "client_message_id": event.payload.get("client_message_id"),
         "sender": event.payload.get("sender", {}),
         "metadata": event.payload.get("metadata", {}),
         "timestamp": event.timestamp.isoformat(),

@@ -116,6 +116,18 @@ server {
         proxy_pass http://$chat_upstream:8000;
     }
 
+    # Support-agent live chat: /ws/agent/{tenant_id}/{conversation_id}. Customers use
+    # /ws/customer/{tenant_id}/{conversation_id}, which the location above already covers.
+    location ^~ /ws/agent/ {
+        limit_conn ws_limit 200;
+        set $chat_upstream chat-service${UPSTREAM_SUFFIX};
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_pass http://$chat_upstream:8000;
+    }
+
     location / {
         set $frontend_upstream frontend${UPSTREAM_SUFFIX};
         proxy_pass http://$frontend_upstream:8081;

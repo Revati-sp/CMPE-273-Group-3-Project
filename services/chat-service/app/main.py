@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 
 from app.core import ChatCore, ConnectionRejected
+from app.live_api import router as live_router
 from app.protocol import CLOSE_UNAUTHORIZED, HelloFrame
 from app.replies.api import router as replies_router
 from app.replies.consumer import TRANSIENT_ERRORS, AgentResponseConsumer, ReplyConsumer
@@ -168,6 +169,7 @@ def create_app(runtime: Runtime | None = None, history=None, pod_name: str | Non
     )
     app.include_router(router)
     app.include_router(replies_router)
+    app.include_router(live_router)
     return app
 
 

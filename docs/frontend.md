@@ -126,8 +126,9 @@ export function HumanAgentPage() {
 | `/human-agent` | Human-agent escalation console ([frontend-agent-console.md](frontend-agent-console.md)) | Available |
 | `/operations` | Operations dashboard ([frontend-operations-recovery.md](frontend-operations-recovery.md)) | Available |
 | `/session-recovery` | Session recovery walkthrough ([frontend-operations-recovery.md](frontend-operations-recovery.md)) | Available |
-| `/architecture` | Architecture | Placeholder |
-| `/analytics` | Analytics | Placeholder |
+| `/architecture` | Architecture map ([frontend-architecture-analytics.md](frontend-architecture-analytics.md)) | Available |
+| `/analytics` | Analytics dashboard ([frontend-architecture-analytics.md](frontend-architecture-analytics.md)) | Available |
+| `/demo` | Demo control center ([frontend-architecture-analytics.md](frontend-architecture-analytics.md)) | Available |
 | `/classic/support`, `/classic/replay-demo`, `/classic/agent`, `/classic/admin` | The screens from before the shell, unchanged | Real backend only |
 | `/` | Redirects to `/overview` | |
 | anything else | Not found | |

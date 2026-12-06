@@ -1,4 +1,4 @@
-"""Redis-backed distributed session state for live conversations.
+"""Redis-backed distributed session state for live conversations, with ownership fencing.
 
 The live-chat endpoints (/ws/customer/{tenant_id}/{conversation_id} and
 /ws/agent/{tenant_id}/{conversation_id}) keep one session per conversation in
@@ -16,9 +16,18 @@ slot, so each Lua script below reads and writes them atomically. The tenant is p
 of every key and every lookup takes it, so one tenant cannot read another's session
 even with a known conversation ID. Every write refreshes the TTL of all three keys.
 
-Ownership: a customer connection claims the session, which increments
-owner_generation. Writes that depend on ownership (delivery and acknowledgement)
-carry the generation and are refused if a newer connection has claimed it since.
+Ownership and fencing (docs/session-handover.md has the state machine):
+
+- One pod owns a conversation at a time, holding a short lease
+  (owner_lease_expires_at). The lease is renewed by the customer's own activity
+  and released when the customer disconnects.
+- A pod may claim the conversation only if it has no owner, the owner released
+  it, the lease expired, or it is already the owner. Otherwise the claim is
+  refused as busy: two pods never own the same conversation at once.
+- Each claim increments owner_generation, the fencing token. Every write carries
+  the writer's generation and is refused ("stale") if it is not current, so an
+  old owner that lost its lease, for example during a network delay, cannot
+  change anything once another pod has claimed the conversation.
 """
 
 from __future__ import annotations
@@ -37,12 +46,26 @@ UNAVAILABLE = (RedisError, OSError, TimeoutError)
 
 STATE_ACTIVE = "active"
 STATE_RECONNECTING = "reconnecting"
-STATE_HANDING_OVER = "handing_over"
+STATE_HANDOVER_STARTED = "handover_started"
+STATE_HANDOVER_COMPLETED = "handover_completed"
+STATE_RECOVERY_FAILED = "recovery_failed"
 STATE_CLOSED = "closed"
-STATES = (STATE_ACTIVE, STATE_RECONNECTING, STATE_HANDING_OVER, STATE_CLOSED)
+STATES = (
+    STATE_ACTIVE,
+    STATE_RECONNECTING,
+    STATE_HANDOVER_STARTED,
+    STATE_HANDOVER_COMPLETED,
+    STATE_RECOVERY_FAILED,
+    STATE_CLOSED,
+)
 
 ROLE_CUSTOMER = "customer"
 ROLE_AGENT = "agent"
+
+HANDOVER_FIELDS = (
+    "handover_from_pod", "handover_to_pod", "handover_from_generation", "handover_to_generation",
+    "handover_reason", "handover_started_at", "handover_completed_at", "handover_error",
+)  # fmt: skip
 
 # KEYS[1] = live hash, KEYS[2] = unacked sorted set, KEYS[3] = pending list (same slot)
 _EXPIRE_ALL = """
@@ -54,52 +77,94 @@ end
 _CLAIM = (
     _EXPIRE_ALL
     + """
--- ARGV: role, pod, connection_id, now, now_iso, ttl, tenant, conversation, participant
+-- ARGV: role, pod, connection_id, now, now_iso, ttl, tenant, conversation, participant, lease_seconds
 local existed = redis.call('EXISTS', KEYS[1])
 if existed == 0 then
   redis.call('HSET', KEYS[1], 'tenant_id', ARGV[7], 'conversation_id', ARGV[8], 'created_at', ARGV[5],
-    'owner_pod', '', 'owner_generation', 0, 'state', 'active', 'last_acknowledged_sequence', 0,
-    'last_delivered_sequence', 0, 'customer_state', 'disconnected', 'agent_state', 'disconnected')
+    'owner_pod', '', 'owner_generation', 0, 'owner_lease_expires_at', 0, 'state', 'active',
+    'last_acknowledged_sequence', 0, 'last_delivered_sequence', 0, 'customer_state', 'disconnected',
+    'agent_state', 'disconnected')
 end
+local now = tonumber(ARGV[4])
 local state = redis.call('HGET', KEYS[1], 'state')
-local previous_owner = redis.call('HGET', KEYS[1], 'owner_pod') or ''
+local owner = redis.call('HGET', KEYS[1], 'owner_pod') or ''
 local generation = tonumber(redis.call('HGET', KEYS[1], 'owner_generation') or '0')
+local lease = tonumber(redis.call('HGET', KEYS[1], 'owner_lease_expires_at') or '0')
 local new_state = state
+local reason = ''
 if ARGV[1] == 'customer' then
+  -- Another pod holds a live lease: refuse, so two pods never own the conversation.
+  if state ~= 'closed' and owner ~= '' and owner ~= ARGV[2] and lease > now then
+    return {'busy', tostring(generation), state, owner, tostring(math.ceil((lease - now) * 1000)),
+      tostring(existed), state, ''}
+  end
   generation = generation + 1
   if state ~= 'closed' then
-    if previous_owner ~= '' and previous_owner ~= ARGV[2] then new_state = 'handing_over'
-    elseif state == 'reconnecting' then new_state = 'reconnecting'
+    if owner ~= '' and owner ~= ARGV[2] then
+      if state == 'recovery_failed' then reason = 'recovery_retry'
+      elseif lease == 0 then reason = 'released'
+      else reason = 'lease_expired' end
+      new_state = 'handover_started'
+      redis.call('HSET', KEYS[1], 'handover_from_pod', owner, 'handover_to_pod', ARGV[2],
+        'handover_from_generation', generation - 1, 'handover_to_generation', generation,
+        'handover_reason', reason, 'handover_started_at', ARGV[5], 'handover_completed_at', '',
+        'handover_error', '')
+    elseif state == 'reconnecting' or state == 'recovery_failed' then new_state = state
     else new_state = 'active' end
   end
   redis.call('HSET', KEYS[1], 'owner_pod', ARGV[2], 'owner_generation', generation,
-    'previous_owner_pod', previous_owner, 'customer_state', 'connected', 'customer_connection_id', ARGV[3],
-    'customer_pod', ARGV[2], 'customer_id', ARGV[9], 'state', new_state)
+    'owner_lease_expires_at', now + tonumber(ARGV[10]), 'previous_owner_pod', owner,
+    'customer_state', 'connected', 'customer_connection_id', ARGV[3], 'customer_pod', ARGV[2],
+    'customer_id', ARGV[9], 'state', new_state)
 else
   redis.call('HSET', KEYS[1], 'agent_state', 'connected', 'agent_connection_id', ARGV[3],
     'agent_pod', ARGV[2], 'agent_id', ARGV[9])
 end
 redis.call('HSET', KEYS[1], 'last_heartbeat', ARGV[4], 'last_heartbeat_at', ARGV[5], 'updated_at', ARGV[5])
 expire_all(ARGV[6])
-return {tostring(generation), state, previous_owner, tostring(existed), new_state}
+return {'claimed', tostring(generation), state, owner, '0', tostring(existed), new_state, reason}
 """
 )
 
-_ACTIVATE = (
+_COMPLETE = (
     _EXPIRE_ALL
     + """
--- ARGV: generation, ttl
+-- ARGV: generation, ttl, now_iso. After the replay succeeded.
 if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
-local state = redis.call('HGET', KEYS[1], 'state')
 if redis.call('HGET', KEYS[1], 'owner_generation') ~= ARGV[1] then return 'stale' end
-if state == 'handing_over' or state == 'reconnecting' then
-  redis.call('HSET', KEYS[1], 'state', 'active')
+local state = redis.call('HGET', KEYS[1], 'state')
+if state == 'handover_started' then
+  state = 'handover_completed'
+  redis.call('HSET', KEYS[1], 'state', state, 'handover_completed_at', ARGV[3])
+elseif state == 'reconnecting' or state == 'recovery_failed' then
   state = 'active'
+  redis.call('HSET', KEYS[1], 'state', state)
 end
 expire_all(ARGV[2])
 return state
 """
 )
+
+_FAIL = (
+    _EXPIRE_ALL
+    + """
+-- ARGV: generation, error, ttl, now_iso. Recovery did not complete: give the lease up for a retry.
+if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
+if redis.call('HGET', KEYS[1], 'owner_generation') ~= ARGV[1] then return 'stale' end
+redis.call('HSET', KEYS[1], 'state', 'recovery_failed', 'handover_error', ARGV[2],
+  'owner_lease_expires_at', 0, 'updated_at', ARGV[4])
+expire_all(ARGV[3])
+return 'recovery_failed'
+"""
+)
+
+_VERIFY = """
+-- ARGV: generation. Is this generation still the owner? (checked before committing a message)
+if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
+if redis.call('HGET', KEYS[1], 'owner_generation') ~= ARGV[1] then return 'stale' end
+if redis.call('HGET', KEYS[1], 'state') == 'closed' then return 'closed' end
+return 'ok'
+"""
 
 _DELIVERED = (
     _EXPIRE_ALL
@@ -174,9 +239,14 @@ return items
 _HEARTBEAT = (
     _EXPIRE_ALL
     + """
--- ARGV: role, connection_id, now, now_iso, ttl
+-- ARGV: role, connection_id, now, now_iso, ttl, generation, lease_seconds
 if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
 if redis.call('HGET', KEYS[1], ARGV[1] .. '_connection_id') ~= ARGV[2] then return 'stale' end
+if ARGV[1] == 'customer' then
+  if redis.call('HGET', KEYS[1], 'owner_generation') ~= ARGV[6] then return 'stale' end
+  -- The owner's lease lives as long as its customer is active.
+  redis.call('HSET', KEYS[1], 'owner_lease_expires_at', tonumber(ARGV[3]) + tonumber(ARGV[7]))
+end
 redis.call('HSET', KEYS[1], 'last_heartbeat', ARGV[3], 'last_heartbeat_at', ARGV[4])
 expire_all(ARGV[5])
 return redis.call('HGET', KEYS[1], 'state')
@@ -186,14 +256,18 @@ return redis.call('HGET', KEYS[1], 'state')
 _DISCONNECT = (
     _EXPIRE_ALL
     + """
--- ARGV: role, connection_id, clean, now_iso, ttl
+-- ARGV: role, connection_id, clean, now_iso, ttl, generation
 if redis.call('EXISTS', KEYS[1]) == 0 then return 'missing' end
 if redis.call('HGET', KEYS[1], ARGV[1] .. '_connection_id') ~= ARGV[2] then return 'stale' end
 redis.call('HSET', KEYS[1], ARGV[1] .. '_state', 'disconnected', 'updated_at', ARGV[4])
 local state = redis.call('HGET', KEYS[1], 'state')
-if ARGV[1] == 'customer' and ARGV[3] == '0' and state ~= 'closed' then
-  redis.call('HSET', KEYS[1], 'state', 'reconnecting')
-  state = 'reconnecting'
+if ARGV[1] == 'customer' and redis.call('HGET', KEYS[1], 'owner_generation') == ARGV[6] then
+  -- The owner lets go explicitly, so the customer's next connection can be claimed at once.
+  redis.call('HSET', KEYS[1], 'owner_lease_expires_at', 0)
+  if ARGV[3] == '0' and state ~= 'closed' then
+    redis.call('HSET', KEYS[1], 'state', 'reconnecting')
+    state = 'reconnecting'
+  end
 end
 expire_all(ARGV[5])
 return state
@@ -218,15 +292,22 @@ class LiveSessionUnavailable(Exception):
 
 @dataclass(frozen=True)
 class Claim:
+    status: str  # claimed or busy
     generation: int
     previous_state: str
     previous_owner_pod: str
     existed: bool
     state: str
+    reason: str = ""  # for a handover: released, lease_expired or recovery_retry
+    retry_after_ms: int = 0  # for busy: when the current owner's lease ends
+
+    @property
+    def claimed(self) -> bool:
+        return self.status == "claimed"
 
     @property
     def handover(self) -> bool:
-        return self.state == STATE_HANDING_OVER
+        return self.state == STATE_HANDOVER_STARTED
 
 
 @dataclass(frozen=True)
@@ -252,14 +333,16 @@ class LiveSessionState:
     last_acknowledged_message_id: str
     last_delivered_sequence: int
     last_heartbeat: float
+    owner_lease_expires_at: float = 0.0
+    handover: dict = field(default_factory=dict)
     unacknowledged_message_ids: list[str] = field(default_factory=list)
     pending_count: int = 0
     created_at: str = ""
     updated_at: str = ""
 
 
-def _now() -> tuple[str, str]:
-    return str(time.time()), utcnow().isoformat().replace("+00:00", "Z")
+def _iso() -> str:
+    return utcnow().isoformat().replace("+00:00", "Z")
 
 
 class LiveSessionStore:
@@ -271,12 +354,16 @@ class LiveSessionStore:
         closed_ttl_seconds: int = 300,
         pending_max: int = 200,
         unacked_max: int = 1000,
+        lease_seconds: float = 15.0,
+        clock=time.time,
     ) -> None:
         self.redis = redis
         self.ttl = ttl_seconds
         self.closed_ttl = closed_ttl_seconds
         self.pending_max = pending_max
         self.unacked_max = unacked_max
+        self.lease_seconds = lease_seconds
+        self.clock = clock  # injectable, so tests can move time
 
     @staticmethod
     def keys(tenant_id: str, conversation_id: str) -> list[str]:
@@ -292,17 +379,40 @@ class LiveSessionStore:
     async def claim(
         self, tenant_id: str, conversation_id: str, *, role: str, pod: str, connection_id: str, participant_id: str
     ) -> Claim:
-        """Register a connection. A customer connection takes ownership (generation + 1)."""
-        now, now_iso = _now()
+        """Register a connection. A customer connection asks for ownership: granted (with
+        generation + 1 and a fresh lease) unless another pod holds a live lease."""
         result = await self._eval(
             _CLAIM, tenant_id, conversation_id,
-            role, pod, connection_id, now, now_iso, self.ttl, tenant_id, conversation_id, participant_id,
+            role, pod, connection_id, self.clock(), _iso(), self.ttl, tenant_id, conversation_id, participant_id,
+            self.lease_seconds,
         )  # fmt: skip
-        return Claim(int(result[0]), result[1], result[2], result[3] == "1", result[4])
+        return Claim(
+            status=result[0],
+            generation=int(result[1]),
+            previous_state=result[2],
+            previous_owner_pod=result[3],
+            retry_after_ms=int(result[4]),
+            existed=result[5] == "1",
+            state=result[6],
+            reason=result[7],
+        )
+
+    async def complete(self, tenant_id: str, conversation_id: str, generation: int) -> str:
+        """The replay succeeded: handover_started becomes handover_completed; reconnecting
+        and recovery_failed become active. Returns the state, or stale or missing."""
+        return await self._eval(_COMPLETE, tenant_id, conversation_id, generation, self.ttl, _iso())
 
     async def activate(self, tenant_id: str, conversation_id: str, generation: int) -> str:
-        """After replay: handing_over or reconnecting becomes active (owner only)."""
-        return await self._eval(_ACTIVATE, tenant_id, conversation_id, generation, self.ttl)
+        """The earlier name of complete, kept for existing callers."""
+        return await self.complete(tenant_id, conversation_id, generation)
+
+    async def fail(self, tenant_id: str, conversation_id: str, generation: int, error: str) -> str:
+        """Recovery failed: state recovery_failed, lease released so the next attempt can claim."""
+        return await self._eval(_FAIL, tenant_id, conversation_id, generation, error[:500], self.ttl, _iso())
+
+    async def verify(self, tenant_id: str, conversation_id: str, generation: int) -> str:
+        """ok if this generation still owns the conversation; otherwise stale, closed or missing."""
+        return await self._eval(_VERIFY, tenant_id, conversation_id, generation)
 
     async def record_delivered(
         self, tenant_id: str, conversation_id: str, generation: int, sequence: int, message_id: str
@@ -310,7 +420,7 @@ class LiveSessionStore:
         """A message was sent to the customer. Returns ok, stale (superseded) or missing."""
         result = await self._eval(
             _DELIVERED, tenant_id, conversation_id,
-            generation, sequence, message_id, self.ttl, self.unacked_max, _now()[1],
+            generation, sequence, message_id, self.ttl, self.unacked_max, _iso(),
         )  # fmt: skip
         return result[0]
 
@@ -318,9 +428,7 @@ class LiveSessionStore:
         self, tenant_id: str, conversation_id: str, generation: int, sequence: int, message_id: str = ""
     ) -> AckResult:
         """Move the cursor forward atomically. Duplicates and acks beyond what was delivered change nothing."""
-        result = await self._eval(
-            _ACK, tenant_id, conversation_id, generation, sequence, message_id, self.ttl, _now()[1]
-        )
+        result = await self._eval(_ACK, tenant_id, conversation_id, generation, sequence, message_id, self.ttl, _iso())
         return AckResult(result[0], int(result[1]), int(result[2]))
 
     async def buffer(self, tenant_id: str, conversation_id: str, sequence: int, frame: dict) -> int:
@@ -341,22 +449,29 @@ class LiveSessionStore:
             out.append((int(sequence), json.loads(body)))
         return out
 
-    async def heartbeat(self, tenant_id: str, conversation_id: str, *, role: str, connection_id: str) -> str:
-        """Refresh the heartbeat and TTL. Returns the session state, stale or missing."""
-        now, now_iso = _now()
-        return await self._eval(_HEARTBEAT, tenant_id, conversation_id, role, connection_id, now, now_iso, self.ttl)
+    async def heartbeat(
+        self, tenant_id: str, conversation_id: str, *, role: str, connection_id: str, generation: int = 0
+    ) -> str:
+        """Refresh the heartbeat and TTL; for the owning customer connection, renew the lease.
+        Returns the session state, stale (superseded) or missing."""
+        return await self._eval(
+            _HEARTBEAT, tenant_id, conversation_id,
+            role, connection_id, self.clock(), _iso(), self.ttl, generation, self.lease_seconds,
+        )  # fmt: skip
 
     async def disconnect(
-        self, tenant_id: str, conversation_id: str, *, role: str, connection_id: str, clean: bool
+        self, tenant_id: str, conversation_id: str, *, role: str, connection_id: str, clean: bool, generation: int = 0
     ) -> str:
-        """Mark a participant disconnected. An unexpected customer drop sets reconnecting."""
+        """Mark a participant disconnected. The owning customer connection also releases the
+        lease; an unexpected drop sets reconnecting."""
         return await self._eval(
-            _DISCONNECT, tenant_id, conversation_id, role, connection_id, "1" if clean else "0", _now()[1], self.ttl
-        )
+            _DISCONNECT, tenant_id, conversation_id,
+            role, connection_id, "1" if clean else "0", _iso(), self.ttl, generation,
+        )  # fmt: skip
 
     async def close(self, tenant_id: str, conversation_id: str) -> bool:
         """The conversation ended. The keys expire after closed_ttl_seconds."""
-        return bool(await self._eval(_CLOSE, tenant_id, conversation_id, self.closed_ttl, _now()[1]))
+        return bool(await self._eval(_CLOSE, tenant_id, conversation_id, self.closed_ttl, _iso()))
 
     async def get(self, tenant_id: str, conversation_id: str) -> LiveSessionState | None:
         """Session lookup (for example after a reconnect). None if it does not exist or expired."""
@@ -386,6 +501,8 @@ class LiveSessionStore:
             last_acknowledged_message_id=raw.get("last_acknowledged_message_id", ""),
             last_delivered_sequence=int(raw.get("last_delivered_sequence", 0)),
             last_heartbeat=float(raw.get("last_heartbeat", 0)),
+            owner_lease_expires_at=float(raw.get("owner_lease_expires_at", 0)),
+            handover={k.removeprefix("handover_"): raw[k] for k in HANDOVER_FIELDS if raw.get(k)},
             unacknowledged_message_ids=list(ids),
             pending_count=int(pending_count),
             created_at=raw.get("created_at", ""),
@@ -432,6 +549,15 @@ class LiveSessionTracker:
                         "conversation_id": self.conversation_id})  # fmt: skip
         self.available = False
 
+    def _check(self, status: str, action: str) -> None:
+        if status == "stale" and not self.superseded:
+            self.superseded = True
+            log.warning(
+                "stale owner rejected",
+                extra={"conversation_id": self.conversation_id, "action": action, "generation": self.generation,
+                       "pod": self.pod},
+            )  # fmt: skip
+
     async def claim(self) -> Claim | None:
         try:
             claim = await self.store.claim(
@@ -442,22 +568,57 @@ class LiveSessionTracker:
             self._unavailable("claim")
             return None
         self.available = True
-        if self.role == ROLE_CUSTOMER:
+        if self.role == ROLE_CUSTOMER and claim.claimed:
             self.generation = claim.generation
         self._last_heartbeat = time.monotonic()
         log.info(
-            "live session claimed",
-            extra={"conversation_id": self.conversation_id, "role": self.role, "generation": claim.generation,
-                   "state": claim.state, "previous_owner_pod": claim.previous_owner_pod},
+            "conversation claimed by new pod" if claim.handover else f"live session {claim.status}",
+            extra={"conversation_id": self.conversation_id, "role": self.role, "status": claim.status,
+                   "generation": claim.generation, "state": claim.state,
+                   "previous_owner_pod": claim.previous_owner_pod, "reason": claim.reason},
         )  # fmt: skip
         return claim
 
+    async def complete(self) -> str | None:
+        if not self.owns_cursor:
+            return None
+        try:
+            state = await self.store.complete(self.tenant_id, self.conversation_id, self.generation)
+        except LiveSessionUnavailable:
+            self._unavailable("complete")
+            return None
+        self._check(state, "complete")
+        return state
+
     async def activate(self) -> None:
-        if self.owns_cursor:
-            try:
-                await self.store.activate(self.tenant_id, self.conversation_id, self.generation)
-            except LiveSessionUnavailable:
-                self._unavailable("activate")
+        await self.complete()
+
+    async def fail(self, error: str) -> None:
+        if not self.owns_cursor:
+            return
+        try:
+            await self.store.fail(self.tenant_id, self.conversation_id, self.generation, error)
+        except LiveSessionUnavailable:
+            self._unavailable("fail")
+
+    async def verify(self) -> bool:
+        """Before a write: does this connection still own the conversation?
+
+        If Redis cannot be reached the write is allowed. ChatCore's per-connection epoch,
+        checked atomically when the message is reserved, still fences a superseded socket.
+        """
+        if self.superseded:
+            return False
+        if self.role != ROLE_CUSTOMER or not self.available or self.generation == 0:
+            return True
+        try:
+            status = await self.store.verify(self.tenant_id, self.conversation_id, self.generation)
+        except LiveSessionUnavailable:
+            self._unavailable("verify")
+            return True
+        if status in ("stale", "missing"):
+            self._check("stale", "verify")
+        return not self.superseded
 
     async def delivered(self, sequence: int, message_id: str) -> None:
         if not self.owns_cursor:
@@ -469,8 +630,7 @@ class LiveSessionTracker:
         except LiveSessionUnavailable:
             self._unavailable("delivered")
             return
-        if status == "stale":
-            self.superseded = True
+        self._check(status, "delivered")
 
     async def acknowledge(self, sequence: int, message_id: str) -> AckResult | None:
         if not self.owns_cursor:
@@ -482,8 +642,7 @@ class LiveSessionTracker:
         except LiveSessionUnavailable:
             self._unavailable("acknowledge")
             return None
-        if result.status == "stale":
-            self.superseded = True
+        self._check(result.status, "acknowledge")
         return result
 
     async def buffer(self, sequence: int, frame: dict) -> None:
@@ -504,26 +663,29 @@ class LiveSessionTracker:
             return []
 
     async def heartbeat(self, *, force: bool = False) -> None:
-        """Refresh at most once per heartbeat_interval, unless forced."""
-        if not force and time.monotonic() - self._last_heartbeat < self.heartbeat_interval:
+        """Refresh at most once per heartbeat_interval, unless forced. Renews the owner's lease."""
+        if self.superseded or (not force and time.monotonic() - self._last_heartbeat < self.heartbeat_interval):
             return
         self._last_heartbeat = time.monotonic()
         try:
             status = await self.store.heartbeat(
-                self.tenant_id, self.conversation_id, role=self.role, connection_id=self.connection_id
-            )
+                self.tenant_id, self.conversation_id, role=self.role, connection_id=self.connection_id,
+                generation=self.generation,
+            )  # fmt: skip
         except LiveSessionUnavailable:
             self._unavailable("heartbeat")
             return
         self.available = True
-        if status == "stale":
-            self.superseded = True
+        self._check(status, "heartbeat")
 
     async def disconnect(self, *, clean: bool) -> None:
+        if self.superseded:
+            return  # a newer connection owns the session; leave its state alone
         try:
             await self.store.disconnect(
-                self.tenant_id, self.conversation_id, role=self.role, connection_id=self.connection_id, clean=clean
-            )
+                self.tenant_id, self.conversation_id, role=self.role, connection_id=self.connection_id, clean=clean,
+                generation=self.generation,
+            )  # fmt: skip
         except LiveSessionUnavailable:
             self._unavailable("disconnect")
 

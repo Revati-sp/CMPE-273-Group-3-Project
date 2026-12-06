@@ -65,6 +65,8 @@ ERROR_TEXT = {
     "temporarily_unavailable": "The message was not stored. Send it again with the same client_message_id.",
     "invalid_ack": "That sequence number has not been sent to this connection.",
     "superseded": "This conversation was opened by a newer connection for the same user.",
+    "ownership_busy": "Another server still owns this conversation. Reconnect after retry_after_ms.",
+    "stale_owner": "This server no longer owns the conversation; the write was rejected. Reconnect to resume.",
 }
 
 
@@ -218,6 +220,7 @@ class LiveSession:
         # session, messages sent during the opening replay are remembered here.
         self.tracker = None
         self.sent_before_claim: list[tuple[int, str]] = []
+        self.replayed_count = 0
 
     # Server -> client
 
@@ -276,6 +279,7 @@ class LiveSession:
             else:
                 await self.tracker.delivered(message["sequence_number"], message["message_id"])
         elif kind == "replay_complete":
+            self.replayed_count = frame["count"]
             await self.send(
                 self.envelope(
                     self.lifecycle,
@@ -349,6 +353,15 @@ class LiveSession:
         except Exception:
             log.debug("could not send the close reason", exc_info=True)
         await self._close_socket(code=code, reason=reason)
+
+    async def reject_stale(self, conn, *, client_message_id=None) -> None:
+        """This pod lost ownership (fenced by a newer generation): refuse the write and close."""
+        conn.closed = True
+        try:
+            await self.error("stale_owner", client_message_id=client_message_id, retryable=True)
+        except Exception:
+            log.debug("could not send the close reason", exc_info=True)
+        await self._close_socket(code=CLOSE_SUPERSEDED, reason="stale_owner")
 
     # Client -> server
 

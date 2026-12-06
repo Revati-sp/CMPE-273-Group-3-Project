@@ -62,6 +62,35 @@ class ChatMessage(ReplyBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class HandoverRecord(ReplyBase):
+    """Audit trail of live-session ownership changes (app/handover_log.py).
+
+    One row per handover: a pod claimed a conversation another pod owned. Redis holds the
+    current owner and generation; this table keeps the history after the Redis keys expire.
+    (conversation_id, to_generation) is unique: a generation is claimed once.
+    """
+
+    __tablename__ = "chat_session_handovers"
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "to_generation", name="uq_chat_session_handovers_generation"),
+        Index("ix_chat_session_handovers_conversation", "conversation_id", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer().with_variant(BigInteger, "postgresql"), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64))
+    conversation_id: Mapped[str] = mapped_column(String(64))
+    from_pod: Mapped[str] = mapped_column(String(128), default="")
+    to_pod: Mapped[str] = mapped_column(String(128))
+    from_generation: Mapped[int] = mapped_column(BigInteger, default=0)
+    to_generation: Mapped[int] = mapped_column(BigInteger)
+    reason: Mapped[str] = mapped_column(String(32), default="")
+    state: Mapped[str] = mapped_column(String(32))
+    error: Mapped[str] = mapped_column(Text, default="")
+    replayed_count: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 # Columns added after the table first shipped. create_all() does not alter existing tables,
 # so on PostgreSQL they are added (idempotently) and backfilled at startup.
 _MIGRATIONS = (

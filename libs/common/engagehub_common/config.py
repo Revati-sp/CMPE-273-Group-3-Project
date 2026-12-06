@@ -58,6 +58,8 @@ class ServiceSettings(BaseSettings):
     live_session_closed_ttl_seconds: int = 300
     live_heartbeat_seconds: float = 10.0
     live_pending_buffer_max: int = 200
+    # Ownership lease of a live conversation; renewed by the customer's activity (docs/session-handover.md)
+    live_owner_lease_seconds: float = 15.0
 
     @field_validator("jwt_secret")
     @classmethod

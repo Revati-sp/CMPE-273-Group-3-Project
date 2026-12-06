@@ -19,9 +19,11 @@ from app.live_protocol import (
     ENDPOINT_ROLES,
     ERROR_TEXT,
     AcknowledgedFrame,
+    ChatMessageFrame,
     LiveSession,
     ProtocolError,
     ReconnectFrame,
+    TypingFrame,
     now_iso,
     parse_first,
     parse_json,
@@ -47,11 +49,12 @@ async def agent_socket(websocket: WebSocket, tenant_id: str, conversation_id: st
     await serve(websocket, "agent", tenant_id, conversation_id)
 
 
-async def _reject(websocket: WebSocket, code: int, error: str, detail: str = "") -> None:
+async def _reject(websocket: WebSocket, code: int, error: str, detail: str = "", **extra) -> None:
     """Explain the problem in an error frame, then close."""
+    retryable = extra.pop("retryable", False)
     try:
         await websocket.send_json({"type": "error", "code": error, "message": detail or ERROR_TEXT.get(error, error),
-                                   "retryable": False, "timestamp": now_iso()})  # fmt: skip
+                                   "retryable": retryable, **extra, "timestamp": now_iso()})  # fmt: skip
         await websocket.close(code=code, reason=error)
     except (RuntimeError, WebSocketDisconnect):
         pass
@@ -97,38 +100,70 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         # A plain connect resumes from the server's record of the last acknowledgement.
         last_seen_seq=first.last_seen_sequence if isinstance(first, ReconnectFrame) else None,
     )
+
+    # Ownership comes first: only an authorised participant may claim, and the replay
+    # starts only once this pod holds the conversation (docs/session-handover.md).
     try:
-        conn = await core.open_connection(principal, hello, session.from_core, session.close)
+        core._authorize_connection(principal, await core._load_session(tenant_id, conversation_id))
     except ConnectionRejected as exc:
-        error = REJECTION_CODES.get(exc.code, "temporarily_unavailable")
-        await _reject(websocket, exc.code, error, exc.reason)
+        await _reject(websocket, exc.code, REJECTION_CODES.get(exc.code, "temporarily_unavailable"), exc.reason,
+                      retryable=exc.retryable)  # fmt: skip
         return
     except (RedisError, OSError) as exc:
         log.warning("cannot open live-chat connection", extra={"error": repr(exc)})
-        await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.")
+        await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
         return
+    tracker = new_tracker(websocket, core, session, endpoint, principal)
+    claim = await tracker.claim()
+    if claim is not None and not claim.claimed:
+        await _reject(websocket, 1013, "ownership_busy", retryable=True, retry_after_ms=claim.retry_after_ms,
+                      owner_pod=claim.previous_owner_pod)  # fmt: skip
+        return
+    handover_log = websocket.app.state.handover_log
+    if claim is not None and claim.handover:
+        await handover_log.started(tenant_id, conversation_id, core.pod, claim)
+    session.tracker = tracker
 
-    session.tracker = await start_tracking(websocket, core, conn, session, endpoint, principal)
+    try:
+        conn = await core.open_connection(principal, hello, session.from_core, session.close)
+    except ConnectionRejected as exc:
+        await recovery_failed(tracker, handover_log, claim, f"rejected: {exc.reason}")
+        error = REJECTION_CODES.get(exc.code, "temporarily_unavailable")
+        await _reject(websocket, exc.code, error, exc.reason, retryable=exc.retryable)
+        return
+    except (RedisError, OSError) as exc:
+        log.warning("cannot open live-chat connection", extra={"error": repr(exc)})
+        await recovery_failed(tracker, handover_log, claim, repr(exc))
+        await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
+        return
+    except Exception as exc:
+        await recovery_failed(tracker, handover_log, claim, repr(exc))
+        raise
+
     clean = False
     try:
+        await finish_recovery(conn, session, tracker)
+        if tracker.superseded:
+            # A newer generation claimed the conversation while this replay ran.
+            await session.reject_stale(conn)
+        elif claim is not None and claim.handover:
+            await handover_log.completed(conversation_id, claim.generation, session.replayed_count)
         while not conn.closed:
             text = await websocket.receive_text()
-            await session.tracker.heartbeat()
+            await tracker.heartbeat()
             await handle(core, conn, session, text)
     except WebSocketDisconnect as exc:
         clean = exc.code in (1000, 1001)
     except (RedisError, OSError) as exc:
         log.warning("live-chat connection dropped", extra={"error": repr(exc)})
-        await _reject(websocket, 1013, "temporarily_unavailable", "Reconnect shortly.")
+        await _reject(websocket, 1013, "temporarily_unavailable", "Reconnect shortly.", retryable=True)
     finally:
-        await session.tracker.disconnect(clean=clean)
+        await tracker.disconnect(clean=clean)
         await core.close_connection(conn, clean=clean)
 
 
-async def start_tracking(websocket, core: ChatCore, conn, session: LiveSession, endpoint: str, principal):
-    """Claim the Redis session, record what the opening replay delivered, resend buffered frames."""
-    settings = websocket.app.state.settings
-    tracker = LiveSessionTracker(
+def new_tracker(websocket, core: ChatCore, session: LiveSession, endpoint: str, principal) -> LiveSessionTracker:
+    return LiveSessionTracker(
         websocket.app.state.live_sessions,
         session.tenant_id,
         session.conversation_id,
@@ -136,9 +171,22 @@ async def start_tracking(websocket, core: ChatCore, conn, session: LiveSession, 
         pod=core.pod,
         connection_id=new_id(),
         participant_id=principal.subject,
-        heartbeat_interval=settings.live_heartbeat_seconds,
+        heartbeat_interval=websocket.app.state.settings.live_heartbeat_seconds,
     )
-    await tracker.claim()
+
+
+async def recovery_failed(tracker: LiveSessionTracker, handover_log, claim, error: str) -> None:
+    """The claim succeeded but the connection could not be opened: record it and let go of the lease."""
+    if tracker.owns_cursor:
+        await tracker.fail(error)
+        if claim is not None and claim.handover:
+            await handover_log.failed(tracker.conversation_id, claim.generation, error)
+    else:
+        await tracker.disconnect(clean=False)
+
+
+async def finish_recovery(conn, session: LiveSession, tracker: LiveSessionTracker) -> None:
+    """After the opening replay: record what it delivered, resend buffered frames, complete the claim."""
     for sequence, message_id in session.sent_before_claim:
         await tracker.delivered(sequence, message_id)
     session.sent_before_claim.clear()
@@ -148,8 +196,10 @@ async def start_tracking(websocket, core: ChatCore, conn, session: LiveSession, 
             conn.sent.add(sequence)
             await session.send({**frame, "replayed": True})
             await tracker.delivered(sequence, frame["message_id"])
-    await tracker.activate()
-    return tracker
+    await tracker.complete()
+
+
+WRITE_FRAMES = (ChatMessageFrame, AcknowledgedFrame, TypingFrame)
 
 
 async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
@@ -160,6 +210,10 @@ async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
         core_frame = session.to_core(frame)
     except ProtocolError as exc:
         await session.error(exc.code, exc.detail, client_message_id=exc.client_message_id)
+        return
+    if isinstance(frame, WRITE_FRAMES) and session.tracker is not None and not await session.tracker.verify():
+        # Fenced: another pod claimed the conversation with a newer generation. Nothing is written.
+        await session.reject_stale(conn, client_message_id=getattr(frame, "client_message_id", None))
         return
     if isinstance(frame, ReconnectFrame):
         # The client says it is missing everything after last_seen_sequence, so resend those

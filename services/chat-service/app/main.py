@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 
 from app.core import ChatCore, ConnectionRejected
+from app.handover_log import HandoverLog
 from app.live_api import router as live_router
 from app.live_session import LiveSessionStore
 from app.protocol import CLOSE_UNAUTHORIZED, HelloFrame
@@ -183,7 +184,9 @@ def setup_live_sessions(app: FastAPI, rt: Runtime) -> None:
         ttl_seconds=settings.live_session_ttl_seconds,
         closed_ttl_seconds=settings.live_session_closed_ttl_seconds,
         pending_max=settings.live_pending_buffer_max,
+        lease_seconds=settings.live_owner_lease_seconds,
     )
+    app.state.handover_log = HandoverLog(rt.db)
 
 
 def setup_reply_stream(app: FastAPI, rt: Runtime, pod: str, platform_sessions: SessionStore | None = None) -> None:

@@ -566,6 +566,8 @@ The same flow is in `tests/e2e/test_reply_replay_e2e.py::test_network_partition_
 
 ### Kubernetes
 
+The Chat Service workload (probes, drain and session hand-off on termination, rolling update, disruption budget, configuration, kind overlay) and the commands to apply, check, roll, stop a pod and verify recovery are in [docs/chat-k8s-deployment.md](docs/chat-k8s-deployment.md), with `scripts/k8s/chat_workload.sh`.
+
 Chat Service's manifests are in `deploy/k8s/chat-service`, part of the platform-wide layout described in [Horizontal scaling](#horizontal-scaling). Applying them requires a cluster you operate; this repository does not deploy to a cloud.
 
 ```bash

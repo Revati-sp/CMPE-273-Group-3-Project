@@ -85,7 +85,8 @@ Typing:
 - The server sends `delivered` only after the message is stored durably (Redis sequence and Kafka acknowledgement). Until then, keep the message and resend it with the same `client_message_id` after reconnecting. A resend of a stored message returns `delivered` with `"duplicate": true` and the original `message_id`. The message is never stored twice.
 - After a lost connection, open a new socket and send `reconnect` with the highest sequence number you hold in order. The server replays everything after it, marked `"replayed": true`, then sends `reconnect` with `status: "synchronized"`. With `connect` instead, it resumes after your last `acknowledged` sequence.
 - `"incomplete"` means the durable history could not be read; send `reconnect` again shortly.
-- When a replica shuts down, it sends `{"type": "reconnect", "status": "required", "reason": "server_restarting"}` and closes with code `1012`. Reconnect at once; any replica can continue the conversation.
+- When a replica shuts down, it sends `{"type": "reconnect", "status": "required", "reason": "server_draining"}` (or `"server_restarting"`), with `reconnect_url` (the public gateway) when `PUBLIC_GATEWAY_URL` is set, and closes with code `1012`. Reconnect at once: the session was handed off, so another replica claims it immediately and replays after the last acknowledgement ([chat-k8s-deployment.md](chat-k8s-deployment.md)).
+- A replica that is shutting down refuses new connections with error `server_draining` (`retryable: true`) and close code `1013`. Reconnect at once through the gateway.
 - Drop duplicates by `message_id` and order by `sequence_number`.
 
 ```json
@@ -127,7 +128,7 @@ A bad first frame is answered with an `error`, then the socket is closed:
 | `4404` | Conversation does not exist or belongs to another customer |
 | `4409` | Superseded by a newer connection of the same user, or `stale_owner` |
 | `1012` | Server restarting: reconnect |
-| `1013` | Session store temporarily unavailable, or `ownership_busy`: reconnect after a short wait |
+| `1013` | Session store temporarily unavailable, `ownership_busy`, or `server_draining`: reconnect (after `retry_after_ms` when given) |
 
 Session state for each conversation (owner pod, connection states, delivery and acknowledgement cursor, buffered frames) is kept in Redis; see [redis-session-state.md](redis-session-state.md). Ownership handover between pods, and the `ownership_busy` and `stale_owner` errors, are described in [session-handover.md](session-handover.md).
 

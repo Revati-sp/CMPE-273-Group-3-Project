@@ -19,6 +19,12 @@ CHAT_REPLIES_DELIVERY = "chat.replies.delivery"  # sequenced messages fanned out
 # Latest session snapshot per conversation. Compacted: holds state, not history.
 SESSION_STATE = "chat.session-state"
 SESSION_STATE_DLQ = "chat.session-state.dlq"
+# Accepted live-chat messages with the full idempotency contract (ConversationEvent), keyed
+# "<tenant_id>:<conversation_id>". Consumed by chat-service into its replay store.
+CONVERSATION_EVENTS = "chat.conversation-events"
+CONVERSATION_EVENTS_DLQ = "chat.conversation-events.dlq"
+# Latest live-session snapshot (owner, generation, cursor) per conversation. Compacted.
+LIVE_SESSION_STATE = "chat.live-session-state"
 # Real virtual-agent responses (EventEnvelope, event_type agent_response), keyed by conversation ID.
 AGENT_RESPONSES = "agent.responses"
 
@@ -75,6 +81,9 @@ TOPIC_SPECS: tuple[TopicSpec, ...] = (
     TopicSpec(AGENT_RESPONSES, 12, 14 * _DAY_MS),
     TopicSpec(SESSION_STATE, 12, 0, cleanup_policy="compact"),
     TopicSpec(SESSION_STATE_DLQ, 3, 30 * _DAY_MS),
+    TopicSpec(CONVERSATION_EVENTS, 12, 14 * _DAY_MS),
+    TopicSpec(CONVERSATION_EVENTS_DLQ, 3, 30 * _DAY_MS),
+    TopicSpec(LIVE_SESSION_STATE, 12, 0, cleanup_policy="compact"),
     # 12 partitions: a consumer group uses at most one replica per partition, and the agent
     # autoscalers go up to 10 replicas. Existing topics keep their count (see README).
     *(TopicSpec(agent_task_topic(a), 12, 3 * _DAY_MS) for a in AGENT_TYPES),

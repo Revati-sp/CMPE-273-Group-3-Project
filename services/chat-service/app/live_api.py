@@ -113,6 +113,8 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         log.warning("cannot open live-chat connection", extra={"error": repr(exc)})
         await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
         return
+    if endpoint == "customer" and not isinstance(first, ReconnectFrame):
+        await resume_from_cursor(websocket, core, principal, hello)
     tracker = new_tracker(websocket, core, session, endpoint, principal)
     claim = await tracker.claim()
     if claim is not None and not claim.claimed:
@@ -162,7 +164,27 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         await core.close_connection(conn, clean=clean)
 
 
+async def resume_from_cursor(websocket, core: ChatCore, principal, hello: HelloFrame) -> None:
+    """A plain connect resumes after the customer's last acknowledgement. Read the Redis
+    cursor, falling back to the compacted snapshot topic, and use it if it is ahead of what
+    the support-chat session remembers (for example after Redis lost that session)."""
+    replay = getattr(websocket.app.state, "kafka_replay", None)
+    if replay is None:
+        return
+    cursor = await replay.cursor(principal.tenant_id, hello.conversation_id)
+    if cursor.sequence == 0:
+        return
+    try:
+        stored = await core.store.participant_ack(principal.tenant_id, hello.conversation_id, principal.subject)
+    except (RedisError, OSError):
+        stored = 0
+    if cursor.sequence > stored:
+        log.info("resuming from replay cursor", extra={"sequence": cursor.sequence, "source": cursor.source})
+        hello.last_seen_seq = cursor.sequence
+
+
 def new_tracker(websocket, core: ChatCore, session: LiveSession, endpoint: str, principal) -> LiveSessionTracker:
+    snapshots = getattr(websocket.app.state, "live_snapshots", None)
     return LiveSessionTracker(
         websocket.app.state.live_sessions,
         session.tenant_id,
@@ -172,6 +194,7 @@ def new_tracker(websocket, core: ChatCore, session: LiveSession, endpoint: str, 
         connection_id=new_id(),
         participant_id=principal.subject,
         heartbeat_interval=websocket.app.state.settings.live_heartbeat_seconds,
+        on_change=snapshots.publish_current if snapshots is not None else None,
     )
 
 

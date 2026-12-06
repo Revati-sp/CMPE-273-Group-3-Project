@@ -91,6 +91,36 @@ class HandoverRecord(ReplyBase):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ConversationEventRecord(ReplyBase):
+    """Replay store for live chat: one row per ``chat.conversation-events`` record (app/conversation_events.py).
+
+    The sequence number is the one Redis assigned when the message was accepted, so this
+    table mirrors the live conversation exactly. Redelivered records hit the unique
+    constraints and are ignored; nothing is ever updated.
+    """
+
+    __tablename__ = "chat_conversation_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "conversation_id", "sequence_number", name="uq_chat_conversation_events_seq"),
+        UniqueConstraint("event_id", name="uq_chat_conversation_events_event_id"),
+        UniqueConstraint("message_id", name="uq_chat_conversation_events_message_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer().with_variant(BigInteger, "postgresql"), primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(64))
+    tenant_id: Mapped[str] = mapped_column(String(64))
+    conversation_id: Mapped[str] = mapped_column(String(64))
+    sequence_number: Mapped[int] = mapped_column(BigInteger)
+    message_id: Mapped[str] = mapped_column(String(64))
+    client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    event_type: Mapped[str] = mapped_column(String(32))
+    producer_id: Mapped[str] = mapped_column(String(128))
+    body: Mapped[str] = mapped_column(Text)  # the ConversationEvent JSON, replayed as is
+    kafka_partition: Mapped[int] = mapped_column(Integer)
+    kafka_offset: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 # Columns added after the table first shipped. create_all() does not alter existing tables,
 # so on PostgreSQL they are added (idempotently) and backfilled at startup.
 _MIGRATIONS = (

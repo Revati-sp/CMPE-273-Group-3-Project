@@ -5,6 +5,7 @@ import logging
 
 from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, require_roles, verify_token
 from engagehub_common.config import ServiceSettings
+from engagehub_common.conversation_events import ConversationEvent
 from engagehub_common.events import new_id
 from engagehub_common.logging_setup import bind_event_context
 from engagehub_common.messaging.bus import PublishError
@@ -18,7 +19,10 @@ from engagehub_common.topics import (
     CHAT_REPLIES,
     CHAT_REPLIES_DELIVERY,
     CHAT_REPLIES_DLQ,
+    CONVERSATION_EVENTS,
+    CONVERSATION_EVENTS_DLQ,
     ESCALATIONS,
+    LIVE_SESSION_STATE,
     SESSION_EVENTS,
     SESSION_STATE,
     SESSION_STATE_DLQ,
@@ -27,10 +31,12 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from pydantic import BaseModel, Field, ValidationError
 from redis.exceptions import RedisError
 
+from app.conversation_events import CONSUMER_GROUP, ConversationEventConsumer, ConversationEventStore, KafkaReplay
 from app.core import ChatCore, ConnectionRejected
 from app.handover_log import HandoverLog
 from app.live_api import router as live_router
 from app.live_session import LiveSessionStore
+from app.live_snapshots import LiveSessionSnapshot, LiveSnapshotPublisher, LiveSnapshotTable
 from app.protocol import CLOSE_UNAUTHORIZED, HelloFrame
 from app.replies.api import router as replies_router
 from app.replies.consumer import TRANSIENT_ERRORS, AgentResponseConsumer, ReplyConsumer
@@ -187,6 +193,40 @@ def setup_live_sessions(app: FastAPI, rt: Runtime) -> None:
         lease_seconds=settings.live_owner_lease_seconds,
     )
     app.state.handover_log = HandoverLog(rt.db)
+    setup_kafka_replay(app, rt)
+
+
+def setup_kafka_replay(app: FastAPI, rt: Runtime) -> None:
+    """chat.conversation-events -> replay store, and chat.live-session-state -> snapshot table
+    (app/conversation_events.py, app/live_snapshots.py, docs/chat-kafka-events.md)."""
+    core: ChatCore = app.state.core
+    store = ConversationEventStore(rt.db)
+    snapshots = LiveSnapshotTable()
+    app.state.live_snapshots = LiveSnapshotPublisher(rt.producer, core.pod, app.state.live_sessions)
+    app.state.kafka_replay = KafkaReplay(store, app.state.live_sessions, snapshots)
+    core.replay_store = store
+    # One group across all pods: each record is stored once. Offsets are committed only after
+    # the record is stored or dead-lettered; Redis dedupe by event ID plus unique constraints
+    # make a redelivery harmless.
+    rt.add_consumer(
+        [CONVERSATION_EVENTS],
+        CONSUMER_GROUP,
+        ConversationEventConsumer(store).handle,
+        parser=ConversationEvent.parse,
+        dead_letter_topic=CONVERSATION_EVENTS_DLQ,
+        transient_errors=TRANSIENT_ERRORS,
+    )
+    # Every pod materialises the compacted snapshot topic from the beginning (no group).
+    rt.add_consumer(
+        [LIVE_SESSION_STATE],
+        None,
+        snapshots.handle,
+        dedupe=False,
+        offset_reset="earliest",
+        commit=False,
+        parser=LiveSessionSnapshot.parse,
+        dead_letter_topic=SESSION_STATE_DLQ,
+    )
 
 
 def setup_reply_stream(app: FastAPI, rt: Runtime, pod: str, platform_sessions: SessionStore | None = None) -> None:

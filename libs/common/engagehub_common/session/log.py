@@ -3,7 +3,8 @@
 The ordering of the three steps is what provides the delivery guarantee:
 
 1. Reserve a sequence number in Redis under the idempotency key.
-2. Publish to Kafka and wait for ``acks=all``.
+2. Publish to Kafka and wait for ``acks=all``: the envelope to ``chat.messages``, then
+   the same message with its full idempotency contract to ``chat.conversation-events``.
 3. Commit in Redis, and only then acknowledge to the caller.
 
 A failure before step 3 means the caller was never acknowledged, so it retries
@@ -15,18 +16,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import weakref
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from opentelemetry.trace import SpanKind
 
+from engagehub_common.conversation_events import ConversationEvent
 from engagehub_common.events import EventEnvelope, EventType, new_id
 from engagehub_common.messaging.bus import EventProducer
 from engagehub_common.metrics import DUPLICATES_SUPPRESSED, PENDING_RECONCILED
 from engagehub_common.session.store import SessionStore
-from engagehub_common.telemetry import tracer
-from engagehub_common.topics import CHAT_MESSAGES
+from engagehub_common.telemetry import inject_headers, tracer
+from engagehub_common.topics import CHAT_MESSAGES, CONVERSATION_EVENTS
 
 log = logging.getLogger(__name__)
 
@@ -54,11 +57,16 @@ class ConversationLog:
         producer: EventProducer,
         service_name: str,
         restore: RestoreCallback | None = None,
+        *,
+        producer_id: str | None = None,
+        conversation_events: bool = True,
     ) -> None:
         self.store = store
         self.producer = producer
         self.service_name = service_name
         self.restore = restore
+        self.producer_id = producer_id or socket.gethostname()
+        self.conversation_events = conversation_events
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
     def _lock(self, conversation_id: str) -> asyncio.Lock:
@@ -131,6 +139,16 @@ class ConversationLog:
 
     async def _publish_and_commit(self, tenant_id, conversation_id, event: EventEnvelope) -> None:
         result = await self.producer.publish(CHAT_MESSAGES, event)
+        if self.conversation_events:
+            # Before the commit, like chat.messages: if this fails the caller is not acknowledged
+            # and retries with the same key, which republishes both with the same identities.
+            record = ConversationEvent.from_envelope(event, self.producer_id)
+            await self.producer.publish_raw(
+                CONVERSATION_EVENTS,
+                record.key,
+                record.to_bytes(),
+                (("correlation_id", event.correlation_id.encode()), *inject_headers()),
+            )
         await self.store.commit(
             tenant_id, conversation_id, event.sequence_number, event.model_dump_json(), result.offset
         )

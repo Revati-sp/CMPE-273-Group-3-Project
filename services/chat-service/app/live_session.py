@@ -525,8 +525,12 @@ class LiveSessionTracker:
         connection_id: str,
         participant_id: str,
         heartbeat_interval: float = 10.0,
+        on_change=None,
     ) -> None:
         self.store = store
+        # Called with (tenant_id, conversation_id) after a change worth snapshotting
+        # (app/live_snapshots.py publishes it to the compacted chat.live-session-state topic).
+        self.on_change = on_change
         self.tenant_id = tenant_id
         self.conversation_id = conversation_id
         self.role = role
@@ -548,6 +552,14 @@ class LiveSessionTracker:
             log.warning("live session state unavailable", extra={"action": action,
                         "conversation_id": self.conversation_id})  # fmt: skip
         self.available = False
+
+    async def _changed(self) -> None:
+        if self.on_change is None:
+            return
+        try:
+            await self.on_change(self.tenant_id, self.conversation_id)
+        except Exception:
+            log.warning("live session change not published", exc_info=True)
 
     def _check(self, status: str, action: str) -> None:
         if status == "stale" and not self.superseded:
@@ -588,6 +600,8 @@ class LiveSessionTracker:
             self._unavailable("complete")
             return None
         self._check(state, "complete")
+        if not self.superseded:
+            await self._changed()
         return state
 
     async def activate(self) -> None:
@@ -643,6 +657,8 @@ class LiveSessionTracker:
             self._unavailable("acknowledge")
             return None
         self._check(result.status, "acknowledge")
+        if result.status == "ok":
+            await self._changed()
         return result
 
     async def buffer(self, sequence: int, frame: dict) -> None:
@@ -688,9 +704,13 @@ class LiveSessionTracker:
             )  # fmt: skip
         except LiveSessionUnavailable:
             self._unavailable("disconnect")
+            return
+        await self._changed()
 
     async def close(self) -> None:
         try:
             await self.store.close(self.tenant_id, self.conversation_id)
         except LiveSessionUnavailable:
             self._unavailable("close")
+            return
+        await self._changed()

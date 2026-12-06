@@ -159,8 +159,13 @@ class ChatCore:
         self.store = store
         self.producer = producer
         self.history = history
-        self.log = ConversationLog(store, producer, settings.service_name, restore=history.restore_session)
+        self.log = ConversationLog(
+            store, producer, settings.service_name, restore=history.restore_session, producer_id=self.pod
+        )
         self.connections: dict[tuple[str, str], set[Connection]] = defaultdict(set)
+        # Optional replay source fed from Kafka chat.conversation-events (app/conversation_events.py):
+        # anything with envelopes_after(tenant_id, conversation_id, after_seq).
+        self.replay_store = None
 
     # Conversation creation
     async def create_conversation(
@@ -338,7 +343,8 @@ class ChatCore:
 
         1. Finish reservations abandoned by a failed writer.
         2. Serve from the Redis buffer of unacknowledged messages if it has no gaps.
-        3. Otherwise read the transcript and Kafka tail through session-service.
+        3. Otherwise fill the gaps from the replay store fed by chat.conversation-events.
+        4. Otherwise read the transcript and Kafka tail through session-service.
         """
         now_ms = int(utcnow().timestamp() * 1000)
         in_flight: int | None = None
@@ -358,6 +364,16 @@ class ChatCore:
         hot = await self.store.hot_log_after(tenant_id, conversation_id, after_seq)
         by_seq = {e.sequence_number: e for e in map(EventEnvelope.model_validate_json, hot)}
         source = "redis"
+        if not _contiguous(by_seq, after_seq, settled_head) and self.replay_store is not None:
+            try:
+                stored = await self.replay_store.envelopes_after(tenant_id, conversation_id, after_seq)
+            except Exception as exc:
+                log.warning("kafka replay store unavailable", extra={"error": repr(exc)})
+                stored = []
+            for event in stored:
+                by_seq.setdefault(event.sequence_number, event)
+            if _contiguous(by_seq, after_seq, settled_head):
+                source = "kafka"
         if not _contiguous(by_seq, after_seq, settled_head):
             try:
                 durable = await self.history.messages_after(tenant_id, conversation_id, after_seq)

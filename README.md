@@ -612,6 +612,8 @@ Prometheus metrics (on `/metrics`):
 | `engagehub_events_consumed_total{outcome="dead_letter"}`, `engagehub_event_retries_total` | Failed and retried Kafka events |
 | `kafka_consumergroup_lag` | Consumer lag (from kafka-exporter) |
 
+Session-recovery metrics with the `chat_` prefix (connections, reconnects, commits, replays, duplicates, handovers, stale-owner rejections, recovery time, pending messages, active sessions), the structured recovery log fields and the recovery trace spans are listed in [docs/chat-recovery-metrics.md](docs/chat-recovery-metrics.md), with PromQL for dashboard panels.
+
 Grafana dashboard **EngageHub Session Recovery** (`deploy/grafana/dashboards/engagehub-session-recovery.json`) has panels for active sockets, handovers, session conflicts, stale writes rejected, failed handovers, replays, duplicates, gaps, recovery time (p50, p95), Kafka consumer lag, delivery latency, claims, and Chat Service pods up.
 
 Tracing: the gateway forwards `traceparent`. Chat Service adds spans `chat.session.open`, `redis.session.claim`, `postgres.replay` and `kafka.session_state.publish`, and puts the trace context on its Kafka records. A trace therefore continues from the pod that claimed a session to the old pod that consumes the claim and fences its socket.

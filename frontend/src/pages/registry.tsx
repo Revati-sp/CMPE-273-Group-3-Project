@@ -4,6 +4,7 @@
  */
 import type { ComponentType } from "react";
 import { AgentRoutingPage } from "../features/agent-console/pages/AgentRouting";
+import { HumanAgentPage } from "../features/agent-console/pages/HumanAgent";
 import { CustomerChatPage } from "../features/customer-chat/CustomerChatPage";
 import { OverviewPage } from "./OverviewPage";
 
@@ -11,4 +12,5 @@ export const PAGES: Record<string, ComponentType> = {
   "/overview": OverviewPage,
   "/customer-chat": CustomerChatPage,
   "/agent-routing": AgentRoutingPage,
+  "/human-agent": HumanAgentPage,
 };

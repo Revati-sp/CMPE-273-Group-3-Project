@@ -54,9 +54,7 @@ export const ROUTES: AppRoute[] = [
     icon: "headset",
     section: "Agents",
     description: "The support agent's queue and conversation workspace.",
-    status: "planned",
-    planned: ["Queue of conversations waiting for a person", "Accept, transfer and resolve", "Customer context and internal notes"],
-    classic: [{ path: "/classic/agent", label: "Classic agent console" }],
+    status: "available",
   },
   {
     path: "/operations",

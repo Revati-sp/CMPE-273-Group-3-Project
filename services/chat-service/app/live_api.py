@@ -129,6 +129,10 @@ async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
     except ProtocolError as exc:
         await session.error(exc.code, exc.detail, client_message_id=exc.client_message_id)
         return
+    if isinstance(frame, ReconnectFrame):
+        # The client says it is missing everything after last_seen_sequence, so resend those
+        # even if this socket already sent them (they may have been lost in transit).
+        conn.sent = {seq for seq in conn.sent if seq <= frame.last_seen_sequence}
     errors_before = session.errors_seen
     await core.handle_frame(conn, core_frame)
     if isinstance(frame, AcknowledgedFrame) and session.errors_seen == errors_before:

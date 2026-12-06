@@ -5,7 +5,7 @@ A live conversation (`/ws/customer/{tenant_id}/{conversation_id}`, [protocol](ch
 ## Rules
 
 1. **One owner.** The Redis session hash (`eh:{tenant:conversation}:live`, see [redis-session-state.md](redis-session-state.md)) holds `owner_pod` and `owner_generation`.
-2. **Short lease.** The owner holds a lease until `owner_lease_expires_at`: `LIVE_OWNER_LEASE_SECONDS` (default 15) from its last heartbeat. Client frames, including `ping`, renew it at most every `LIVE_HEARTBEAT_SECONDS` (default 10). A customer disconnect releases it (sets it to 0).
+2. **Short lease.** The owner holds a lease until `owner_lease_expires_at`: `LIVE_OWNER_LEASE_SECONDS` (default 15) from its last heartbeat. The owning pod renews it from a background task while the customer's socket is open, every `min(LIVE_HEARTBEAT_SECONDS, lease / 3)` seconds (5 by default); client frames renew it too. The lease therefore lives exactly as long as the pod keeps running and reaching Redis: a paused, partitioned or killed pod stops renewing, and its lease expires. A customer disconnect releases it (sets it to 0). `owner_heartbeat` records the owner's last renewal.
 3. **Claim only when free.** A pod may claim the conversation only if it has no owner, the lease expired, the lease was released, recovery failed, or the pod is already the owner. Otherwise the claim is refused as `busy`. The check and the claim are one Lua script, so two pods can never both succeed.
 4. **Generation as fencing token.** Every successful claim increments `owner_generation`. Every write (delivery, acknowledgement, heartbeat, disconnect, completion) carries the writer's generation and is refused as `stale` if it is not the current one.
 5. **Check before committing.** Before the endpoint accepts a customer `message`, `acknowledged` or `typing` frame, it verifies its generation. A fenced pod rejects the frame and commits nothing.
@@ -51,7 +51,7 @@ A live conversation (`/ws/customer/{tenant_id}/{conversation_id}`, [protocol](ch
 
 ## What a stale pod sees
 
-When pod A comes back after a pause or a network partition, every Redis write it makes is refused as `stale`. Its heartbeat cannot renew pod B's lease, and its disconnect cannot release it. If its customer socket is still open and the customer sends a message, pod A answers:
+When pod A comes back after a pause or a network partition, every Redis write it makes is refused as `stale`. Its next lease renewal is refused too, and pod A then closes its socket with `stale_owner` (code `4409`). Its heartbeat cannot renew pod B's lease, and its disconnect cannot release it. If its customer socket is still open and the customer sends a message, pod A answers:
 
 ```json
 {"type": "error", "code": "stale_owner", "retryable": true, "client_message_id": "client-msg-0042",
@@ -76,6 +76,10 @@ If Redis cannot be reached, the generation cannot be checked. Writes are then al
 
 Redis is the authority for the current owner; the table is an audit trail that outlives the Redis keys. Writes to it are best effort and never block a connection.
 
+## Recovery status and metrics
+
+`GET /api/chat/live/{tenant_id}/{conversation_id}/status` shows the owner, the lease, the latest handover, the cursor and the handover history. The `engagehub_live_*` metrics count claims (claimed or busy), handovers by reason and outcome, stale-owner rejections and replayed messages, and time the owner gap and the recovery. Both are described in the README section "Chaos recovery workflow (live chat)", along with the failure demonstration (`scripts/chaos/live_chat_failover.py`).
+
 ## Tests
 
-`services/chat-service/tests/test_session_handover.py`: normal claim, lease renewal, lease expiry, successful and failed handover, stale owner rejection (in Redis and on the endpoint), concurrent claims with exactly one winner, delayed writes from a partitioned owner, the PostgreSQL log, and no duplicate commits when the client retries after a handover.
+`services/chat-service/tests/test_session_handover.py`: normal claim, lease renewal, lease expiry, successful and failed handover, stale owner rejection (in Redis and on the endpoint), concurrent claims with exactly one winner, delayed writes from a partitioned owner, the PostgreSQL log, and no duplicate commits when the client retries after a handover. `services/chat-service/tests/test_chaos_recovery.py`: two pods sharing Redis and Kafka; the owner loses Redis, the reconnect is busy until the lease expires, and the healthy pod claims, replays and continues; a graceful stop is handed over at once.

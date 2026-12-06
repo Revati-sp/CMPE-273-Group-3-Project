@@ -27,6 +27,7 @@ Used by `/ws/customer/{tenant_id}/{conversation_id}` and `/ws/agent/{tenant_id}/
 | `state` | `active`, `reconnecting`, `handover_started`, `handover_completed`, `recovery_failed` or `closed` (below) |
 | `owner_pod`, `owner_generation`, `previous_owner_pod` | The pod holding the customer's connection; a counter incremented by each customer claim (the fencing token); the pod before it |
 | `owner_lease_expires_at` | Unix time the owner's lease ends; 0 when released ([handover](session-handover.md)) |
+| `owner_heartbeat` | Unix time of the owner's last lease renewal (used to measure how long a conversation had no live owner) |
 | `handover_from_pod`, `handover_to_pod`, `handover_from_generation`, `handover_to_generation`, `handover_reason`, `handover_started_at`, `handover_completed_at`, `handover_error` | The latest handover |
 | `customer_state`, `customer_id`, `customer_connection_id`, `customer_pod` | `connected` or `disconnected`, and which connection and pod |
 | `agent_state`, `agent_id`, `agent_connection_id`, `agent_pod` | The same for the support agent |
@@ -65,7 +66,7 @@ Because ack and delivery updates carry `owner_generation`, a pod whose customer 
 ### TTL and heartbeat
 
 - Every write refreshes the TTL of the three keys to `LIVE_SESSION_TTL_SECONDS` (default 3600).
-- The live endpoints send a heartbeat on client frames, at most once every `LIVE_HEARTBEAT_SECONDS` (default 10). Clients that are idle but connected should send `ping`.
+- The live endpoints send a heartbeat on client frames, at most once every `LIVE_HEARTBEAT_SECONDS` (default 10). The owning pod also renews its lease from a background task every `min(LIVE_HEARTBEAT_SECONDS, LIVE_OWNER_LEASE_SECONDS / 3)` seconds while the customer's socket is open, so an idle customer does not lose ownership.
 - A session with no activity for the TTL expires. The next connection starts a new session (generation 1). Nothing is lost: the messages are in the durable log, and the support-chat session keeps the acknowledgement for replay.
 - A closed session expires after `LIVE_SESSION_CLOSED_TTL_SECONDS` (default 300).
 

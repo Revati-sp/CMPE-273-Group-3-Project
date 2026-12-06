@@ -579,7 +579,7 @@ def print_report(report: dict) -> None:
     print("\nRecovery status")
     for key in REPORT_FIELDS:
         print(f"  {key:34} {report[key]}")
-    print("Failure and recovery metrics (change during the run, all instances)")
+    print("Failure and recovery metrics (change during the run, instances that stayed up)")
     for series, value in report["metric_deltas"].items():
         print(f"  {series:90} {value:+g}")
 

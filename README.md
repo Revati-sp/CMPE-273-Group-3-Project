@@ -695,6 +695,186 @@ The e2e tests, the network-partition script and the Kubernetes rolling-update sc
 
 ---
 
+## Chaos recovery workflow (live chat)
+
+This is a repeatable demonstration that a live conversation on `/ws/customer/{tenant_id}/{conversation_id}` survives the loss of its Chat Service instance. It uses the ownership lease and fencing ([docs/session-handover.md](docs/session-handover.md)), the Redis live session ([docs/redis-session-state.md](docs/redis-session-state.md)), and Kafka replay ([docs/chat-kafka-events.md](docs/chat-kafka-events.md)). The script is `scripts/chaos/live_chat_failover.py`.
+
+### What it does
+
+| Step | What happens | How it is checked |
+|---|---|---|
+| 1 | Dana (customer) starts a conversation, asks for a manager, and Alice (human agent) accepts it. Alice connects through a different instance from Dana. | Queue and accept API responses; the pod in each `connect` frame |
+| 2 | Four messages are exchanged. Dana acknowledges only up to Alice's first answer. | Each message gets a `delivered` frame with its sequence number |
+| 3 | Dana's instance (the owner) becomes unavailable. | `GET /api/chat/live/{tenant}/{conversation}/status` names it as the owner first |
+| 4 | Alice writes two more messages while Dana is cut off. | Committed through Alice's instance |
+| 5 | Dana reconnects through the gateway. While the old owner's lease is still live, the healthy instance answers `ownership_busy` with `retry_after_ms`. Once the lease has expired, it claims the session. | The status endpoint shows a new owner, a higher generation, and the handover reason |
+| 6–7 | The replay sends every message after the last acknowledged sequence, in order. | The replayed sequence numbers follow on directly from the acknowledged one; Dana's screen holds `1..head` in order |
+| 8 | No message is duplicated. | The replay sends each message once. A resent `client_message_id` returns the original sequence with `duplicate: true`. No sequence or message ID appears twice on screen. |
+| 9 | The conversation continues, and the failed instance is restored. | A new answer from Alice arrives live. The recovery status and the metric changes are printed. |
+
+Failure modes:
+
+| Platform | `--mode` | What it does | How the owner's loss is detected |
+|---|---|---|---|
+| Docker Compose | `pause` (default) | `docker pause`: the process is frozen, and its sockets stay open | The lease is not renewed and expires (`lease_expired`) |
+| Docker Compose | `partition` | `docker network disconnect` from every network: the process runs but cannot reach Redis, Kafka or clients | `lease_expired` |
+| Docker Compose | `kill` | `docker kill` (SIGKILL): no clean shutdown | `lease_expired` |
+| Docker Compose | `stop` | `docker stop` (SIGTERM): sockets closed with `1012`, the lease released | Released at once (`released`) |
+| Kubernetes | `kill` (default) | `kubectl delete pod --grace-period=0 --force` | `lease_expired` |
+| Kubernetes | `isolate` | A deny-all `NetworkPolicy` for pods labelled `engagehub.io/chaos=isolated`, and that label on the pod | `lease_expired` |
+| Kubernetes | `stop` | `kubectl delete pod` (graceful) | `released` |
+
+The script restores the instance afterwards (unpause, reconnect, start, or remove the label and policy), even when a check fails. On Kubernetes, the Deployment replaces a deleted pod.
+
+### Docker Compose
+
+```bash
+docker compose up -d --build              # two chat-service replicas
+pip install -r scripts/requirements.txt
+python scripts/chaos/live_chat_failover.py                    # pause the customer's instance
+python scripts/chaos/live_chat_failover.py --mode partition
+python scripts/chaos/live_chat_failover.py --mode kill
+python scripts/chaos/live_chat_failover.py --mode stop
+ENGAGEHUB_E2E=1 python -m pytest tests/e2e/test_live_chat_failover_e2e.py -v   # pause and stop, as tests
+```
+
+Expected output with `--mode pause`, abridged. Pod names, sequence numbers and times differ on every run. The sequence numbers here assume a greeting, the handoff request and two system messages before the exchange.
+
+```text
+[1] The customer starts a conversation; a human agent takes it
+    ok  2 chat-service instances: engagehub-chat-service-1, engagehub-chat-service-2
+    ok  customer connected to 3f2a9c1d7e44
+    ok  the conversation reached the human-agent queue (waiting)
+    ok  Alice connected through a different instance (9b8c0e5a1f23)
+[2] Messages are exchanged; the customer acknowledges only some
+    ok  customer: 'Order 1001 still has not arrived.' committed as 5
+    ...
+    ok  customer acknowledged up to 6
+    ok  3f2a9c1d7e44 owns the conversation, generation 1
+[3] The owning instance becomes unavailable (compose, mode pause)
+    $ docker pause engagehub-chat-service-1
+[4] Alice keeps writing while the customer is cut off
+    ok  committed [9, 10] through 9b8c0e5a1f23
+[5] The customer reconnects; a healthy instance detects the failure and claims the session
+    busy: 3f2a9c1d7e44 still holds the lease, retry in 13804 ms
+    ok  9b8c0e5a1f23 claimed the session
+    ok  owner generation 1 -> 2
+    ok  handover reason lease_expired: its lease was not renewed
+[6] Messages after the last acknowledged sequence are replayed
+    ok  replayed [7, 8, 9, 10] after 6
+[7] Messages appear in the correct order
+    ok  sequences 1..10 in order
+[8] No message is duplicated
+    ok  the replay sent each message once
+    2 message(s) delivered before the failure but not acknowledged were sent again and dropped by sequence number (at-least-once delivery)
+    ok  a resent client_message_id returns sequence 11 again
+[9] The conversation continues normally
+    ok  customer holds 1..12 exactly once
+[heal] Restore engagehub-chat-service-1
+    $ docker unpause engagehub-chat-service-1
+
+Recovery status
+  failed_instance                    3f2a9c1d7e44
+  new_owner                          9b8c0e5a1f23
+  owner_generation                   2
+  handover_reason                    lease_expired
+  busy_responses_before_claim        1
+  client_observed_recovery_seconds   15.3
+  acknowledged_before_failure        6
+  replayed_sequences                 [7, 8, 9, 10]
+  resent_and_dropped_by_client       2
+  head_sequence                      12
+  missing_sequences                  []
+  duplicate_messages_shown           0
+Failure and recovery metrics (change during the run, instances that stayed up)
+  engagehub_live_handovers_total{outcome="completed",reason="lease_expired"}       +1
+  engagehub_live_handovers_total{outcome="started",reason="lease_expired"}         +1
+  engagehub_live_owner_gap_seconds_count{reason="lease_expired"}                   +1
+  engagehub_live_ownership_claims_total{result="busy"}                             +1
+  engagehub_live_ownership_claims_total{result="claimed"}                          +1
+  engagehub_live_replayed_messages_total                                           +4
+  ...
+
+All steps passed: {...}
+```
+
+With `--mode stop`, there is no `busy` line, the reason is `released`, and recovery takes about a second instead of up to the lease length.
+
+### Kubernetes
+
+```bash
+kubectl -n engagehub get deploy chat-service                          # at least 2 ready replicas
+kubectl -n engagehub port-forward svc/api-gateway 18080:8080 &
+python scripts/chaos/live_chat_failover.py --platform kubernetes --namespace engagehub              # kill
+python scripts/chaos/live_chat_failover.py --platform kubernetes --namespace engagehub --mode stop
+python scripts/chaos/live_chat_failover.py --platform kubernetes --namespace engagehub --mode isolate
+```
+
+`isolate` needs a CNI that enforces NetworkPolicy, such as Calico or Cilium. kind's default CNI (kindnet) does not enforce it. There, the isolated pod keeps renewing its lease, and the script fails at step 5 because the session is never handed over. Use `kill` or `stop` on kind.
+
+The same steps by hand:
+
+```bash
+TOKEN=$(curl -s localhost:18080/api/auth/login -H 'content-type: application/json' \
+  -d '{"tenant_id":"acme","email":"alice@acme.example","password":"engagehub-demo"}' | jq -r .access_token)
+# 1-2. chat in the customer screen; note the conversation ID, then find the owner:
+curl -s -H "Authorization: Bearer $TOKEN" localhost:18080/api/chat/live/acme/$CONVERSATION/status | jq .owner
+# 3. kill the owner pod (its name is .owner.pod)
+kubectl -n engagehub delete pod $OWNER_POD --grace-period=0 --force
+# 4-5. reconnect the customer; watch the lease run out and the new owner claim:
+watch -n1 "curl -s -H 'Authorization: Bearer $TOKEN' localhost:18080/api/chat/live/acme/$CONVERSATION/status \
+  | jq '{state, owner, handover, cursor, head_sequence}'"
+# 6-9. the customer screen replays after the acknowledged sequence; check the handover record:
+curl -s -H "Authorization: Bearer $TOKEN" localhost:18080/api/chat/live/acme/$CONVERSATION/status | jq .handover_history
+```
+
+### Recovery status endpoint
+
+`GET /api/chat/live/{tenant_id}/{conversation_id}/status` is open to the conversation's customer and to the tenant's agents and admins. It returns:
+- `owner`: pod, generation, `lease_live`, `lease_remaining_ms`, `seconds_since_owner_heartbeat` and the previous pod
+- `state` and `handover`: the latest handover's pods, generations, reason and times
+- `cursor`: the last acknowledged sequence and its source (`redis` or `kafka_snapshot`), the last delivered sequence, and the unacknowledged count
+- `head_sequence`: the conversation's highest committed sequence
+- `replay_store`: how many events the Kafka-fed store holds, and how far they run without a gap
+- `handover_history`: the rows of `chat_session_handovers`
+
+### Failure and recovery metrics
+
+| Metric | Meaning |
+|---|---|
+| `engagehub_live_ownership_claims_total{result}` | Customer connections asking for ownership: `claimed` or `busy` (the owner's lease was still live) |
+| `engagehub_live_handovers_total{reason,outcome}` | Takeovers from another pod: `reason` is `lease_expired`, `released` or `recovery_retry`; `outcome` is `started`, `completed` or `failed` |
+| `engagehub_live_owner_gap_seconds{reason}` | Time from the old owner's last heartbeat to the new claim: how long the conversation had no live owner |
+| `engagehub_live_recovery_seconds` | Time from the new claim to `handover_completed`, replay included |
+| `engagehub_live_replayed_messages_total` | Messages replayed on connect or reconnect |
+| `engagehub_live_stale_owner_rejections_total{action}` | Writes refused from a fenced owner |
+
+### Guarantees
+
+These are demonstrated by `services/chat-service/tests/test_chaos_recovery.py`, which runs two Chat Service pods in one process sharing Redis and Kafka, and by the script on a running stack.
+
+- **One owner at a time.** While the old owner's lease is live, no other instance can claim. After a claim, the old owner's writes are refused (`stale_owner` or `superseded`, close code `4409`).
+- **Committed messages survive the loss of an instance.** A message is committed when its sender received `delivered`: it is in Kafka (`acks=all`, `min.insync.replicas=2`) and in Redis. Every committed message after the customer's last acknowledgement is replayed, in sequence order, from Redis, from the Kafka-fed replay store, or from session-service.
+- **No duplicates.**
+  - Each sequence number is committed once.
+  - A resent `client_message_id` returns the original message.
+  - A replay sends each message once per socket.
+- **The conversation continues** on the new owner, with the same sequence numbering.
+
+### Limitations
+
+- **Not zero-loss for messages in flight.** A message whose sender had not received `delivered` when the instance failed may not be stored. It is safe only if the client resends it with the same `client_message_id`; the demo's client does this, and other clients must too. The tests prove that committed messages are not lost. They do not prove that nothing a user typed is ever lost.
+- **At-least-once delivery to the screen.** Messages delivered but not yet acknowledged before the failure are sent again after the reconnect. The client drops them by sequence number. The script reports how many it dropped.
+- **Detection takes up to one lease.** After a pause, partition or kill, the healthy instance refuses the claim (`ownership_busy`) until the old lease expires: up to `LIVE_OWNER_LEASE_SECONDS` (15 by default) after the last renewal, which runs every 5 seconds. A graceful stop releases the lease at once.
+- **Clocks.** Lease expiry compares Unix times written by different pods, so clock skew between nodes shifts detection by the same amount. NTP is assumed.
+- **Redis is the authority for ownership.** If Redis fails over and loses recently acknowledged writes (its replication is asynchronous), a lease or generation can be lost. Two connections could then briefly both believe they own the conversation. ChatCore's per-connection epoch still fences writes to the log, but only as far as Redis kept it. With Redis unreachable, the lease is not enforced at all, and only that epoch fences.
+- **Paused instances resume.** A frozen process continues where it stopped when unpaused. A write it had already reserved in Redis completes with its original sequence number. Its later writes are refused. Its socket is closed when its next lease renewal is rejected.
+- **Typing indicators are ephemeral** and are lost with the instance.
+- **No published measurements.** The script measures one conversation's recovery time; it is not a load or availability test, and no recorded results are included in this repository.
+- **The script needs the full stack**, including the human-agent queue (Alice must be able to accept the conversation). On Kubernetes, `isolate` needs NetworkPolicy enforcement.
+
+---
+
 ## Horizontal scaling
 
 Many customers at once: Kafka carries the work, several replicas of each virtual agent take it from shared consumer groups, and several Chat Service replicas hold the customers' WebSockets. Any chat replica can serve any conversation (no sticky sessions), so replicas can be added or removed at any time.

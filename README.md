@@ -178,7 +178,7 @@ This component delivers agent replies to a customer over a WebSocket. Replies co
 
 It lives in `services/chat-service` (module `app/replies/`) next to the existing omnichannel chat flow, and shares its conversation IDs.
 
-Customers and support agents chatting live use the endpoints `/ws/customer/{tenant_id}/{conversation_id}` and `/ws/agent/{tenant_id}/{conversation_id}`, documented with example messages in [docs/chat-websocket-protocol.md](docs/chat-websocket-protocol.md).
+Customers and support agents chatting live use the endpoints `/ws/customer/{tenant_id}/{conversation_id}` and `/ws/agent/{tenant_id}/{conversation_id}`, documented with example messages in [docs/chat-websocket-protocol.md](docs/chat-websocket-protocol.md). Their per-conversation session state in Redis, and every other Redis key the platform uses, is described in [docs/redis-session-state.md](docs/redis-session-state.md).
 
 ### Architecture
 

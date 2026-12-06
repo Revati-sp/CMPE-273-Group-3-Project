@@ -127,4 +127,6 @@ A bad first frame is answered with an `error`, then the socket is closed:
 | `1012` | Server restarting: reconnect |
 | `1013` | Session store temporarily unavailable: reconnect after a short wait |
 
+Session state for each conversation (owner pod, connection states, delivery and acknowledgement cursor, buffered frames) is kept in Redis; see [redis-session-state.md](redis-session-state.md).
+
 Assignment changes (an agent joining or a transfer) are not separate frame types. They arrive as `system` messages in the conversation, such as "Alice Morgan has joined the conversation."

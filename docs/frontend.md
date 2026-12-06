@@ -122,8 +122,8 @@ export function HumanAgentPage() {
 |---|---|---|
 | `/overview` | Overview: each area, its availability, and your session | Available |
 | `/customer-chat` | Customer chat (below) | Available |
-| `/agent-routing` | Agent routing | Placeholder: another component branch |
-| `/human-agent` | Human agent workspace | Placeholder (links to the classic agent console) |
+| `/agent-routing` | Virtual-agent routing dashboard ([frontend-agent-console.md](frontend-agent-console.md)) | Available |
+| `/human-agent` | Human-agent escalation console ([frontend-agent-console.md](frontend-agent-console.md)) | Available |
 | `/operations` | Operations | Placeholder (links to the classic administration screen) |
 | `/session-recovery` | Session recovery | Placeholder (links to the classic reply-stream replay demo) |
 | `/architecture` | Architecture | Placeholder |

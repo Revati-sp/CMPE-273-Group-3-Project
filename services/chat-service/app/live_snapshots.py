@@ -23,6 +23,7 @@ from engagehub_common.topics import LIVE_SESSION_STATE
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.live_session import LiveSessionState, LiveSessionStore, LiveSessionUnavailable
+from app.recovery_observability import span
 
 log = logging.getLogger(__name__)
 
@@ -88,12 +89,21 @@ class LiveSnapshotPublisher:
     async def publish(self, state: LiveSessionState) -> bool:
         snapshot = LiveSessionSnapshot.from_state(state, self.producer_id)
         try:
-            await self.producer.publish_raw(
-                LIVE_SESSION_STATE,
-                snapshot.key,
-                snapshot.model_dump_json().encode(),
-                (("correlation_id", snapshot.correlation_id.encode()), *inject_headers()),
-            )
+            attributes = {
+                "topic": LIVE_SESSION_STATE,
+                "tenant_id": state.tenant_id,
+                "conversation_id": state.conversation_id,
+                "owner_generation": state.owner_generation,
+            }
+            with span("kafka.publish", **attributes) as current:
+                current.set_attribute("messaging.system", "kafka")
+                current.set_attribute("messaging.destination.name", LIVE_SESSION_STATE)
+                await self.producer.publish_raw(
+                    LIVE_SESSION_STATE,
+                    snapshot.key,
+                    snapshot.model_dump_json().encode(),
+                    (("correlation_id", snapshot.correlation_id.encode()), *inject_headers()),
+                )
         except PublishError:
             log.warning("live session snapshot not published", extra={"conversation_id": state.conversation_id})
             return False

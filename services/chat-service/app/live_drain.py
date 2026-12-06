@@ -79,6 +79,10 @@ class LiveConnections:
         if entry.handed_off:
             return
         entry.handed_off = True
+        tracker = entry.tracker
+        if hasattr(tracker, "log"):
+            tracker.log("live session handed off", recovery_state="handed_off", error_code="server_draining",
+                        sequence_number=getattr(tracker, "acknowledged_through", None) or None)  # fmt: skip
         try:
             # Persist first: Redis state and the compacted snapshot are written, and the lease
             # is released, before the client can reach another replica.

@@ -41,6 +41,7 @@ from engagehub_common.events import utcnow
 from redis.exceptions import RedisError
 
 from app.live_metrics import LIVE_CLAIMS, LIVE_HANDOVERS, LIVE_OWNER_GAP, LIVE_STALE_REJECTIONS
+from app.recovery_observability import HANDOVER_STARTED, STALE_OWNER_REJECTED, recovery_log, span
 
 log = logging.getLogger(__name__)
 
@@ -90,6 +91,7 @@ end
 local now = tonumber(ARGV[4])
 -- The owner's own last sign of life (agents also update last_heartbeat).
 local previous_heartbeat = redis.call('HGET', KEYS[1], 'owner_heartbeat') or '0'
+local acked = redis.call('HGET', KEYS[1], 'last_acknowledged_sequence') or '0'
 local state = redis.call('HGET', KEYS[1], 'state')
 local owner = redis.call('HGET', KEYS[1], 'owner_pod') or ''
 local generation = tonumber(redis.call('HGET', KEYS[1], 'owner_generation') or '0')
@@ -100,7 +102,7 @@ if ARGV[1] == 'customer' then
   -- Another pod holds a live lease: refuse, so two pods never own the conversation.
   if state ~= 'closed' and owner ~= '' and owner ~= ARGV[2] and lease > now then
     return {'busy', tostring(generation), state, owner, tostring(math.ceil((lease - now) * 1000)),
-      tostring(existed), state, '', previous_heartbeat}
+      tostring(existed), state, '', previous_heartbeat, acked}
   end
   generation = generation + 1
   if state ~= 'closed' then
@@ -126,7 +128,8 @@ else
 end
 redis.call('HSET', KEYS[1], 'last_heartbeat', ARGV[4], 'last_heartbeat_at', ARGV[5], 'updated_at', ARGV[5])
 expire_all(ARGV[6])
-return {'claimed', tostring(generation), state, owner, '0', tostring(existed), new_state, reason, previous_heartbeat}
+return {'claimed', tostring(generation), state, owner, '0', tostring(existed), new_state, reason, previous_heartbeat,
+  acked}
 """
 )
 
@@ -306,6 +309,7 @@ class Claim:
     reason: str = ""  # for a handover: released, lease_expired or recovery_retry
     retry_after_ms: int = 0  # for busy: when the current owner's lease ends
     previous_heartbeat: float = 0.0  # Unix time of the last heartbeat before this claim
+    last_acknowledged_sequence: int = 0  # the customer's cursor when the claim was made
 
     @property
     def claimed(self) -> bool:
@@ -403,6 +407,7 @@ class LiveSessionStore:
             state=result[6],
             reason=result[7],
             previous_heartbeat=float(result[8] or 0),
+            last_acknowledged_sequence=int(result[9] or 0),
         )
 
     async def complete(self, tenant_id: str, conversation_id: str, generation: int) -> str:
@@ -436,7 +441,11 @@ class LiveSessionStore:
         self, tenant_id: str, conversation_id: str, generation: int, sequence: int, message_id: str = ""
     ) -> AckResult:
         """Move the cursor forward atomically. Duplicates and acks beyond what was delivered change nothing."""
-        result = await self._eval(_ACK, tenant_id, conversation_id, generation, sequence, message_id, self.ttl, _iso())
+        with span("redis.cursor_update", conversation_id=conversation_id, sequence_number=sequence,
+                  owner_generation=generation, cursor="live_session"):  # fmt: skip
+            result = await self._eval(
+                _ACK, tenant_id, conversation_id, generation, sequence, message_id, self.ttl, _iso()
+            )
         return AckResult(result[0], int(result[1]), int(result[2]))
 
     async def buffer(self, tenant_id: str, conversation_id: str, sequence: int, frame: dict) -> int:
@@ -551,7 +560,19 @@ class LiveSessionTracker:
         self.available = True
         self.superseded = False
         self.released = False  # disconnected: no more heartbeats, which would renew a released lease
+        # Local view of the cursor, for the chat_pending_messages gauge (no Redis read per scrape).
+        self.delivered_through = 0
+        self.acknowledged_through = 0
         self._last_heartbeat = 0.0
+
+    @property
+    def pending_messages(self) -> int:
+        """Delivered to the customer through this connection but not acknowledged yet."""
+        return max(0, self.delivered_through - self.acknowledged_through)
+
+    def log(self, message: str, *, level: int = logging.INFO, **fields) -> None:
+        recovery_log(log, message, level=level, tenant_id=self.tenant_id, conversation_id=self.conversation_id,
+                     pod_id=self.pod, owner_generation=self.generation or None, role=self.role, **fields)  # fmt: skip
 
     @property
     def owns_cursor(self) -> bool:
@@ -575,11 +596,9 @@ class LiveSessionTracker:
         if status == "stale" and not self.superseded:
             self.superseded = True
             LIVE_STALE_REJECTIONS.labels(action).inc()
-            log.warning(
-                "stale owner rejected",
-                extra={"conversation_id": self.conversation_id, "action": action, "generation": self.generation,
-                       "pod": self.pod},
-            )  # fmt: skip
+            STALE_OWNER_REJECTED.labels(action).inc()
+            self.log("stale owner rejected", level=logging.WARNING, recovery_state="fenced",
+                     error_code="stale_owner", action=action)  # fmt: skip
 
     async def claim(self) -> Claim | None:
         try:
@@ -595,16 +614,24 @@ class LiveSessionTracker:
             LIVE_CLAIMS.labels(claim.status).inc()
         if self.role == ROLE_CUSTOMER and claim.claimed:
             self.generation = claim.generation
+            self.acknowledged_through = self.delivered_through = claim.last_acknowledged_sequence
         if claim.handover:
             LIVE_HANDOVERS.labels(claim.reason, "started").inc()
+            HANDOVER_STARTED.labels(claim.reason).inc()
             if claim.previous_heartbeat > 0:
                 LIVE_OWNER_GAP.labels(claim.reason).observe(max(0.0, self.store.clock() - claim.previous_heartbeat))
         self._last_heartbeat = time.monotonic()
-        log.info(
-            "conversation claimed by new pod" if claim.handover else f"live session {claim.status}",
-            extra={"conversation_id": self.conversation_id, "role": self.role, "status": claim.status,
-                   "generation": claim.generation, "state": claim.state,
-                   "previous_owner_pod": claim.previous_owner_pod, "reason": claim.reason},
+        if claim.handover:
+            message, state = "conversation claimed by new pod", "handover_started"
+        elif claim.claimed:
+            message, state = "live session claimed", "claimed"
+        else:
+            message, state = "live session busy", "ownership_busy"
+        self.log(
+            message, level=logging.INFO if claim.claimed else logging.WARNING, recovery_state=state,
+            error_code=None if claim.claimed else "ownership_busy",
+            sequence_number=claim.last_acknowledged_sequence or None, status=claim.status, state=claim.state,
+            previous_owner_pod=claim.previous_owner_pod, reason=claim.reason, generation=claim.generation,
         )  # fmt: skip
         return claim
 
@@ -662,6 +689,8 @@ class LiveSessionTracker:
             self._unavailable("delivered")
             return
         self._check(status, "delivered")
+        if status == "ok":
+            self.delivered_through = max(self.delivered_through, sequence)
 
     async def acknowledge(self, sequence: int, message_id: str) -> AckResult | None:
         if not self.owns_cursor:
@@ -674,6 +703,8 @@ class LiveSessionTracker:
             self._unavailable("acknowledge")
             return None
         self._check(result.status, "acknowledge")
+        if result.status in ("ok", "duplicate"):
+            self.acknowledged_through = max(self.acknowledged_through, result.last_acknowledged_sequence)
         if result.status == "ok":
             await self._changed()
         return result

@@ -30,6 +30,7 @@ from sqlalchemy import and_, or_, select
 
 from app.live_session import LiveSessionStore, LiveSessionUnavailable
 from app.live_snapshots import LiveSnapshotTable
+from app.recovery_observability import COMMITTED, DEDUPLICATED, recovery_log, span
 from app.replies.models import ConversationEventRecord
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,18 @@ class ConversationEventStore:
             "kafka_partition": record.partition if record else -1,
             "kafka_offset": record.offset if record else -1,
         }
+        with span("postgres.message_commit", tenant_id=event.tenant_id, conversation_id=event.conversation_id,
+                  sequence_number=event.sequence_number, event_id=event.event_id,
+                  table="chat_conversation_events") as current:  # fmt: skip
+            status = await self._insert(event, values)
+            current.set_attribute("engagehub.outcome", status)
+        if status == "stored":
+            COMMITTED.labels("replay_store").inc()
+        else:
+            DEDUPLICATED.labels("replay_store").inc()
+        return status
+
+    async def _insert(self, event: ConversationEvent, values: dict) -> str:
         async with self.db.session() as session:
             if await self._check_existing(session, event):
                 return "duplicate"
@@ -146,12 +159,19 @@ class ConversationEventConsumer:
         try:
             status = await self.store.add(event, record)
         except SequenceConflict as exc:
+            recovery_log(
+                log, "conversation event conflicts with the stored sequence", level=logging.ERROR,
+                tenant_id=event.tenant_id, conversation_id=event.conversation_id, pod_id=event.producer_id,
+                sequence_number=event.sequence_number, event_id=event.event_id, recovery_state="replay_store",
+                error_code="sequence_conflict", message_id=event.message_id,
+            )  # fmt: skip
             raise NonRetryableError(str(exc)) from exc
-        log.info(
-            "conversation event stored" if status == "stored" else "duplicate conversation event ignored",
-            extra={"conversation_id": event.conversation_id, "sequence_number": event.sequence_number,
-                   "message_id": event.message_id, "event_id": event.event_id,
-                   "kafka_partition": record.partition, "kafka_offset": record.offset},
+        recovery_log(
+            log, "conversation event stored" if status == "stored" else "duplicate conversation event ignored",
+            tenant_id=event.tenant_id, conversation_id=event.conversation_id, pod_id=event.producer_id,
+            sequence_number=event.sequence_number, event_id=event.event_id, recovery_state="replay_store",
+            error_code=None if status == "stored" else "duplicate", message_id=event.message_id,
+            kafka_partition=record.partition, kafka_offset=record.offset,
         )  # fmt: skip
 
 

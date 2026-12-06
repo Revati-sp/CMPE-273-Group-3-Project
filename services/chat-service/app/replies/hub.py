@@ -36,6 +36,7 @@ from engagehub_common.metrics import MESSAGES_REPLAYED
 from engagehub_common.session.store import SessionStore
 from engagehub_common.telemetry import tracer
 
+from app.recovery_observability import REPLAYED
 from app.replies.cursor import CursorStore, CursorUnavailable
 from app.replies.log import MessageLog
 from app.replies.metrics import (
@@ -360,6 +361,7 @@ class ReplyHub:
             for message in messages:
                 await self._send_message(conn, message, replayed=True)
             MESSAGES_REPLAYED.labels("postgres").inc(len(messages))
+            REPLAYED.labels("postgres").inc(len(messages))
             await conn.send(
                 {"type": "replay_completed", "conversation_id": conn.conversation_id, "last_sequence": conn.last_sent}
             )

@@ -18,6 +18,7 @@ import json
 from engagehub_common.events import utcnow
 from redis.exceptions import RedisError
 
+from app.recovery_observability import span
 from app.replies.schemas import Cursor
 
 # Only ever moves forward, so a late or reordered ack cannot rewind the cursor.
@@ -81,9 +82,11 @@ class CursorStore:
                 "updated_at": utcnow().isoformat().replace("+00:00", "Z"),
             }
         )
-        stored = await self._call(
-            self.redis.eval(_ADVANCE, 1, self.cursor_key(conversation_id, customer_id), sequence, value, self.ttl)
-        )
+        with span("redis.cursor_update", conversation_id=conversation_id, sequence_number=sequence,
+                  cursor="reply_stream"):  # fmt: skip
+            stored = await self._call(
+                self.redis.eval(_ADVANCE, 1, self.cursor_key(conversation_id, customer_id), sequence, value, self.ttl)
+            )
         return Cursor.model_validate_json(stored)
 
     async def record_delivered(self, conversation_id: str, customer_id: str, sequence: int) -> int:

@@ -11,6 +11,7 @@ from engagehub_common.messaging.consumer import NonRetryableError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
+from app.recovery_observability import COMMITTED, DEDUPLICATED, span
 from app.replies.models import ChatConversation, ChatMessage
 from app.replies.schemas import SequencedMessage
 
@@ -165,6 +166,18 @@ class MessageLog:
             "correlation_id": correlation_id,
             "timestamp": timestamp,
         }
+        with span("postgres.message_commit", conversation_id=conversation_id, message_id=message_id,
+                  table="chat_messages") as current:  # fmt: skip
+            result = await self._append_or_resolve(row, message_id, conversation_id, client_message_id)
+            current.set_attribute("engagehub.sequence_number", result.message.sequence_number)
+            current.set_attribute("engagehub.duplicate", result.duplicate)
+        if result.duplicate:
+            DEDUPLICATED.labels("postgres").inc()
+        else:
+            COMMITTED.labels("postgres").inc()
+        return result
+
+    async def _append_or_resolve(self, row, message_id, conversation_id, client_message_id) -> AppendResult:
         try:
             return await self._append_once(row)
         except IntegrityError:

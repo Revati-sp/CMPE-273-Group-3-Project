@@ -53,6 +53,7 @@ from app.protocol import (
     ResyncFrame,
     TypingFrame,
 )
+from app.recovery_observability import COMMITTED, DEDUPLICATED, REPLAYED, recovery_log, span
 from app.replies.metrics import ACTIVE_WEBSOCKETS
 
 log = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ class Connection:
     held_back: list[EventEnvelope] = field(default_factory=list)
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closed: bool = False
+    owner_generation: int | None = None  # live chat: the owner generation this socket writes under
 
     @property
     def participant(self) -> str:
@@ -392,16 +394,41 @@ class ChatCore:
         return ReplayResult([by_seq[s] for s in sorted(by_seq)], settled_head, complete=True, source=source)
 
     async def replay_to(self, conn: Connection, after_seq: int, *, migrated: bool = False) -> None:
+        attributes = {
+            "tenant_id": conn.principal.tenant_id,
+            "conversation_id": conn.conversation_id,
+            "pod_id": self.pod,
+            "owner_generation": conn.owner_generation,
+            "after_sequence": after_seq,
+        }
+        with span("chat.replay", **attributes) as current:
+            await self._replay_to(conn, after_seq, migrated, current)
+
+    async def _replay_to(self, conn: Connection, after_seq: int, migrated: bool, current) -> None:
         conn.replaying = True
         tenant_id = conn.principal.tenant_id
         result = await self.compute_replay(tenant_id, conn.conversation_id, after_seq)
-        delivered = 0
+        delivered = skipped = 0
         for event in result.messages:
             if event.sequence_number not in conn.sent:
                 conn.sent.add(event.sequence_number)
                 await conn.send(message_frame(event, replayed=True))
                 delivered += 1
+            else:
+                skipped += 1
         MESSAGES_REPLAYED.labels(result.source).inc(delivered)
+        REPLAYED.labels(result.source).inc(delivered)
+        DEDUPLICATED.labels("replay_overlap").inc(skipped)
+        current.set_attribute("engagehub.replay_source", result.source)
+        current.set_attribute("engagehub.replayed_count", delivered)
+        current.set_attribute("engagehub.through_sequence", result.through_seq)
+        recovery_log(
+            log, "replay completed", tenant_id=tenant_id, conversation_id=conn.conversation_id, pod_id=self.pod,
+            owner_generation=conn.owner_generation, sequence_number=result.through_seq,
+            recovery_state="replayed" if result.complete else "replay_incomplete",
+            error_code=None if result.complete else "history_unavailable",
+            after_sequence=after_seq, replayed_count=delivered, skipped_count=skipped, source=result.source,
+        )  # fmt: skip
         # Flush what the fan-out delivered during replay. Connection.sent removes overlaps.
         conn.replaying = False
         held, conn.held_back = conn.held_back, []
@@ -520,6 +547,17 @@ class ChatCore:
             )
             return
         event = result.event
+        if result.duplicate:
+            DEDUPLICATED.labels("client_retry").inc()
+        else:
+            COMMITTED.labels("redis_kafka").inc()
+        recovery_log(
+            log, "duplicate message ignored" if result.duplicate else "message committed",
+            tenant_id=tenant_id, conversation_id=conversation_id, pod_id=self.pod,
+            owner_generation=conn.owner_generation, sequence_number=event.sequence_number, event_id=event.event_id,
+            recovery_state="active", error_code="duplicate" if result.duplicate else None,
+            message_id=event.message_id, client_message_id=frame.client_message_id,
+        )  # fmt: skip
         conn.sent.add(event.sequence_number)
         await conn.send(
             {
@@ -531,14 +569,16 @@ class ChatCore:
         )
 
     async def _on_ack(self, conn: Connection, frame: AckFrame) -> None:
-        result = await self.store.record_ack(
-            conn.principal.tenant_id,
-            conn.conversation_id,
-            conn.participant,
-            frame.up_to_seq,
-            is_customer=conn.is_customer,
-            message_id=frame.message_id,
-        )
+        with span("redis.cursor_update", conversation_id=conn.conversation_id, sequence_number=frame.up_to_seq,
+                  owner_generation=conn.owner_generation, cursor="participant_ack"):  # fmt: skip
+            result = await self.store.record_ack(
+                conn.principal.tenant_id,
+                conn.conversation_id,
+                conn.participant,
+                frame.up_to_seq,
+                is_customer=conn.is_customer,
+                message_id=frame.message_id,
+            )
         if result == -1:
             await conn.send({"type": "error", "code": "invalid_ack", "retryable": False})
 
@@ -595,6 +635,7 @@ class ChatCore:
             return
         if event.sequence_number in conn.sent:
             DUPLICATES_SUPPRESSED.labels("fanout").inc()
+            DEDUPLICATED.labels("fanout").inc()
             return
         conn.sent.add(event.sequence_number)
         await conn.send(message_frame(event))

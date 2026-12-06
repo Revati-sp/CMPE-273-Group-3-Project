@@ -36,11 +36,27 @@ from app.live_protocol import (
 )
 from app.live_session import ROLE_AGENT, ROLE_CUSTOMER, LiveSessionTracker, LiveSessionUnavailable
 from app.protocol import HelloFrame
+from app.recovery_observability import (
+    CONNECTIONS,
+    DEDUPLICATED,
+    HANDOVER_COMPLETED,
+    HANDOVER_FAILED,
+    RECONNECTS,
+    RECOVERY_DURATION,
+    REPLAYED,
+    span,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter()
 
 FIRST_FRAME_TIMEOUT_SECONDS = 5
+# chat_websocket_connections_total{result}: why an attempt did not become a session.
+CONNECTION_RESULTS = {
+    "ownership_busy": "ownership_busy",
+    "server_draining": "server_draining",
+    "temporarily_unavailable": "unavailable",
+}
 REJECTION_CODES = {4401: "unauthorized", 4403: "forbidden", 4404: "conversation_not_found"}
 
 
@@ -142,27 +158,32 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
     core: ChatCore = websocket.app.state.core
     settings = websocket.app.state.settings
 
+    async def refuse(code: int, error: str, detail: str = "", **extra) -> None:
+        """A connection attempt that does not become a session, counted by why."""
+        CONNECTIONS.labels(endpoint, CONNECTION_RESULTS.get(error, "rejected")).inc()
+        await _reject(websocket, code, error, detail, **extra)
+
     try:
         text = await asyncio.wait_for(websocket.receive_text(), FIRST_FRAME_TIMEOUT_SECONDS)
     except (TimeoutError, WebSocketDisconnect, RuntimeError, KeyError):
-        await _reject(websocket, CLOSE_UNAUTHORIZED, "unauthorized")
+        await refuse(CLOSE_UNAUTHORIZED, "unauthorized")
         return
     try:
         first = parse_first(parse_json(text))
         principal = verify_token(settings.jwt_secret, first.token, settings.jwt_algorithm)
     except ProtocolError as exc:
         code = CLOSE_UNAUTHORIZED if exc.code == "unauthorized" else CLOSE_BAD_REQUEST
-        await _reject(websocket, code, exc.code, exc.detail)
+        await refuse(code, exc.code, exc.detail)
         return
     except TokenError:
-        await _reject(websocket, CLOSE_UNAUTHORIZED, "unauthorized")
+        await refuse(CLOSE_UNAUTHORIZED, "unauthorized")
         return
 
     if principal.tenant_id != tenant_id or principal.role not in ENDPOINT_ROLES[endpoint]:
-        await _reject(websocket, CLOSE_FORBIDDEN, "forbidden")
+        await refuse(CLOSE_FORBIDDEN, "forbidden")
         return
     if (first.tenant_id not in (None, tenant_id)) or (first.conversation_id not in (None, conversation_id)):
-        await _reject(websocket, CLOSE_BAD_REQUEST, "conversation_mismatch",
+        await refuse(CLOSE_BAD_REQUEST, "conversation_mismatch",
                       "tenant_id and conversation_id must match the URL.")  # fmt: skip
         return
 
@@ -173,7 +194,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
     if live_connections is not None and live_connections.draining:
         # Terminating: take no new sessions. The client reconnects through the gateway,
         # which now routes to another replica (this pod's readiness already fails).
-        await _reject(websocket, 1013, "server_draining", retryable=True)
+        await refuse(1013, "server_draining", retryable=True)
         return
     if isinstance(first, ReconnectFrame):
         session.lifecycle = "reconnect"
@@ -190,12 +211,12 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
     try:
         core._authorize_connection(principal, await core._load_session(tenant_id, conversation_id))
     except ConnectionRejected as exc:
-        await _reject(websocket, exc.code, REJECTION_CODES.get(exc.code, "temporarily_unavailable"), exc.reason,
+        await refuse(exc.code, REJECTION_CODES.get(exc.code, "temporarily_unavailable"), exc.reason,
                       retryable=exc.retryable)  # fmt: skip
         return
     except (RedisError, OSError) as exc:
         log.warning("cannot open live-chat connection", extra={"error": repr(exc)})
-        await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
+        await refuse(1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
         return
     if endpoint == "customer" and not isinstance(first, ReconnectFrame):
         await resume_from_cursor(websocket, core, principal, hello)
@@ -203,29 +224,47 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
     claim = await tracker.claim()
     claimed_at = time.monotonic()
     if claim is not None and not claim.claimed:
-        await _reject(websocket, 1013, "ownership_busy", retryable=True, retry_after_ms=claim.retry_after_ms,
+        await refuse(1013, "ownership_busy", retryable=True, retry_after_ms=claim.retry_after_ms,
                       owner_pod=claim.previous_owner_pod)  # fmt: skip
         return
     handover_log = websocket.app.state.handover_log
     if claim is not None and claim.handover:
         await handover_log.started(tenant_id, conversation_id, core.pod, claim)
     session.tracker = tracker
+    handover = claim is not None and claim.handover
+    recovery = contextlib.ExitStack()  # the handover span: claim, replay and completion
+    if handover:
+        recovery.enter_context(span("chat.session.handover", tenant_id=tenant_id, conversation_id=conversation_id,
+                                    pod_id=core.pod, owner_generation=claim.generation, reason=claim.reason,
+                                    from_pod=claim.previous_owner_pod))  # fmt: skip
 
     try:
         conn = await core.open_connection(principal, hello, session.from_core, session.close)
     except ConnectionRejected as exc:
         await recovery_failed(tracker, handover_log, claim, f"rejected: {exc.reason}")
+        recovery.close()
         error = REJECTION_CODES.get(exc.code, "temporarily_unavailable")
-        await _reject(websocket, exc.code, error, exc.reason, retryable=exc.retryable)
+        await refuse(exc.code, error, exc.reason, retryable=exc.retryable)
         return
     except (RedisError, OSError) as exc:
         log.warning("cannot open live-chat connection", extra={"error": repr(exc)})
         await recovery_failed(tracker, handover_log, claim, repr(exc))
-        await _reject(websocket, 1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
+        recovery.close()
+        await refuse(1013, "temporarily_unavailable", "Try again shortly.", retryable=True)
         return
     except Exception as exc:
         await recovery_failed(tracker, handover_log, claim, repr(exc))
+        recovery.close()
         raise
+    CONNECTIONS.labels(endpoint, "accepted").inc()
+    conn.owner_generation = tracker.generation or None
+    reconnect_kind = (
+        "reconnect_frame" if isinstance(first, ReconnectFrame)
+        else "resume" if claim is not None and claim.existed and claim.generation > 1 and endpoint == "customer"
+        else None
+    )  # fmt: skip
+    if reconnect_kind:
+        RECONNECTS.labels(endpoint, reconnect_kind).inc()
 
     clean = False
     renewer = None
@@ -235,11 +274,26 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         LIVE_REPLAYED.inc(session.replayed_count)
         if tracker.superseded:
             # A newer generation claimed the conversation while this replay ran.
+            if handover:
+                HANDOVER_FAILED.labels(claim.reason).inc()
             await session.reject_stale(conn)
-        elif claim is not None and claim.handover:
-            await handover_log.completed(conversation_id, claim.generation, session.replayed_count)
-            LIVE_HANDOVERS.labels(claim.reason, "completed").inc()
-            LIVE_RECOVERY.observe(time.monotonic() - claimed_at)
+        else:
+            elapsed = time.monotonic() - claimed_at
+            if handover:
+                await handover_log.completed(conversation_id, claim.generation, session.replayed_count)
+                LIVE_HANDOVERS.labels(claim.reason, "completed").inc()
+                LIVE_RECOVERY.observe(elapsed)
+                HANDOVER_COMPLETED.labels(claim.reason).inc()
+            if handover or reconnect_kind:
+                RECOVERY_DURATION.labels("handover" if handover else "reconnect").observe(elapsed)
+            if tracker.role == ROLE_CUSTOMER:
+                tracker.log(
+                    "handover completed" if handover else "session synchronized",
+                    recovery_state="handover_completed" if handover else "synchronized",
+                    sequence_number=tracker.delivered_through or None, replayed_count=session.replayed_count,
+                    recovery_seconds=round(elapsed, 4), reconnect=reconnect_kind,
+                )  # fmt: skip
+        recovery.close()
         if tracker.owns_cursor:
             renewer = asyncio.create_task(renew_lease(tracker, session, conn), name="live-lease-renewal")
         entry = live_connections.add(session, conn, tracker) if live_connections is not None else None
@@ -253,6 +307,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         log.warning("live-chat connection dropped", extra={"error": repr(exc)})
         await _reject(websocket, 1013, "temporarily_unavailable", "Reconnect shortly.", retryable=True)
     finally:
+        recovery.close()
         if renewer is not None:
             renewer.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -320,6 +375,9 @@ async def recovery_failed(tracker: LiveSessionTracker, handover_log, claim, erro
     """The claim succeeded but the connection could not be opened: record it and let go of the lease."""
     if claim is not None and claim.handover:
         LIVE_HANDOVERS.labels(claim.reason, "failed").inc()
+        HANDOVER_FAILED.labels(claim.reason).inc()
+    tracker.log("recovery failed", level=logging.WARNING, recovery_state="recovery_failed",
+                error_code="recovery_failed", error=error[:300])  # fmt: skip
     if tracker.owns_cursor:
         await tracker.fail(error)
         if claim is not None and claim.handover:
@@ -339,6 +397,9 @@ async def finish_recovery(conn, session: LiveSession, tracker: LiveSessionTracke
             conn.sent.add(sequence)
             await session.send({**frame, "replayed": True})
             await tracker.delivered(sequence, frame["message_id"])
+            REPLAYED.labels("pending_buffer").inc()
+        else:
+            DEDUPLICATED.labels("pending_overlap").inc()
     await tracker.complete()
 
 
@@ -346,16 +407,27 @@ WRITE_FRAMES = (ChatMessageFrame, AcknowledgedFrame, TypingFrame)
 
 
 async def handle(core: ChatCore, conn, session: LiveSession, text: str) -> None:
-    """Validate one client frame and pass it to ChatCore. Problems become error frames."""
+    """Validate one client frame and pass it to ChatCore, inside a chat.websocket.message span."""
+    tracker = session.tracker
+    with span("chat.websocket.message", tenant_id=session.tenant_id, conversation_id=session.conversation_id,
+              pod_id=tracker.pod if tracker else None,
+              owner_generation=tracker.generation if tracker and tracker.generation else None) as current:  # fmt: skip
+        await _handle(core, conn, session, text, current)
+
+
+async def _handle(core: ChatCore, conn, session: LiveSession, text: str, current) -> None:
     try:
         frame = parse_session(parse_json(text))
         session.check_scope(frame)
         core_frame = session.to_core(frame)
+        current.set_attribute("engagehub.frame_type", frame.type)
     except ProtocolError as exc:
+        current.set_attribute("engagehub.error_code", exc.code)
         await session.error(exc.code, exc.detail, client_message_id=exc.client_message_id)
         return
     if isinstance(frame, WRITE_FRAMES) and session.tracker is not None and not await session.tracker.verify():
         # Fenced: another pod claimed the conversation with a newer generation. Nothing is written.
+        current.set_attribute("engagehub.error_code", "stale_owner")
         await session.reject_stale(conn, client_message_id=getattr(frame, "client_message_id", None))
         return
     if isinstance(frame, ReconnectFrame):

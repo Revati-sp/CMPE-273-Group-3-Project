@@ -36,6 +36,22 @@ log = logging.getLogger(__name__)
 RestoreCallback = Callable[[str, str], Awaitable[bool]]
 
 
+def _publish_span(topic: str, event: EventEnvelope):
+    """kafka.publish: one span per record, so a slow or failed acks=all is visible in the trace."""
+    return tracer().start_as_current_span(
+        "kafka.publish",
+        kind=SpanKind.PRODUCER,
+        attributes={
+            "messaging.system": "kafka",
+            "messaging.destination.name": topic,
+            "engagehub.tenant_id": event.tenant_id,
+            "engagehub.conversation_id": event.conversation_id or "",
+            "engagehub.sequence_number": event.sequence_number or 0,
+            "engagehub.event_id": event.event_id,
+        },
+    )
+
+
 class SessionNotFound(Exception):
     pass
 
@@ -138,17 +154,19 @@ class ConversationLog:
         return reservation
 
     async def _publish_and_commit(self, tenant_id, conversation_id, event: EventEnvelope) -> None:
-        result = await self.producer.publish(CHAT_MESSAGES, event)
+        with _publish_span(CHAT_MESSAGES, event):
+            result = await self.producer.publish(CHAT_MESSAGES, event)
         if self.conversation_events:
             # Before the commit, like chat.messages: if this fails the caller is not acknowledged
             # and retries with the same key, which republishes both with the same identities.
             record = ConversationEvent.from_envelope(event, self.producer_id)
-            await self.producer.publish_raw(
-                CONVERSATION_EVENTS,
-                record.key,
-                record.to_bytes(),
-                (("correlation_id", event.correlation_id.encode()), *inject_headers()),
-            )
+            with _publish_span(CONVERSATION_EVENTS, event):
+                await self.producer.publish_raw(
+                    CONVERSATION_EVENTS,
+                    record.key,
+                    record.to_bytes(),
+                    (("correlation_id", event.correlation_id.encode()), *inject_headers()),
+                )
         await self.store.commit(
             tenant_id, conversation_id, event.sequence_number, event.model_dump_json(), result.offset
         )

@@ -225,8 +225,10 @@
 .eh-portal-login__eyebrow { margin: 0; opacity: 0.8; text-transform: uppercase; letter-spacing: 0.08em; font-size: var(--eh-text-xs); }
 .eh-portal-login__title { margin: 0; font-size: 30px; }
 .eh-portal-login__text { margin: 0 0 auto; max-width: 420px; opacity: 0.9; }
-.eh-portal-login__panel { display: flex; justify-content: center; padding: var(--eh-space-6) var(--eh-space-5); overflow-y: auto; }
+.eh-portal-login__panel { display: flex; justify-content: center; align-items: flex-start; padding: var(--eh-space-6) var(--eh-space-5); overflow-y: auto; }
 .eh-portal-login__form { width: 100%; max-width: 440px; }
+/* A stretched column shrinks the cards, and a card hides whatever no longer fits. The Sign in button was the part that disappeared. */
+.eh-portal-login__form > .eh-card { flex-shrink: 0; }
 .eh-portal-accounts { list-style: none; margin: 0; padding: 0; }
 .eh-portal-accounts li { display: flex; justify-content: space-between; align-items: center; gap: var(--eh-space-3); }
 

@@ -51,6 +51,13 @@ class EventType(StrEnum):
     HUMAN_AGENT_REJECTED = "human-agent.rejected"
     CONVERSATION_TRANSFERRED = "conversation.transferred"
     CONVERSATION_RESOLVED_NAMED = "conversation.resolved"
+    # Named events for the routing and human-agent workflow (docs/support-portals.md). Each
+    # carries payload["idempotency_key"]; consumers may also deduplicate by event_id.
+    VIRTUAL_AGENT_SELECTED = "virtual-agent.selected"
+    VIRTUAL_AGENT_RESPONSE_CREATED = "virtual-agent.response.created"
+    HUMAN_AGENT_ASSIGNED = "human-agent.assigned"
+    HUMAN_AGENT_STATUS_CHANGED = "human-agent.status.changed"
+    CONVERSATION_REQUEUED = "conversation.requeued"
     # chat.notifications / chat.analytics / chat.audit-events
     NOTIFICATION_REQUESTED = "notification_requested"
     # Outcome of the local notification adapter. Analytics counts each attempt once.

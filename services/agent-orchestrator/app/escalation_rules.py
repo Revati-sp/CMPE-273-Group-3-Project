@@ -29,6 +29,8 @@ def escalation_reason(
         return "customer_request"
     if classification.sensitive_topic:
         return f"sensitive_topic:{classification.sensitive_topic}"
+    if classification.unsupported:
+        return "unsupported_request"
     if dependency_unavailable:
         return "dependency_unavailable"
     if failure_count >= MAX_FAILED_ATTEMPTS:

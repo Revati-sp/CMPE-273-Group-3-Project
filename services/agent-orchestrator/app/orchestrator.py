@@ -132,7 +132,12 @@ class Orchestrator:
             summary = await self.llm.summarize([{"role": "customer", "text": event.payload.get("text", "")}])
             await self.producer.publish(
                 ESCALATIONS,
-                self._derived(event, "escalate", EventType.ESCALATION_REQUESTED, {**details, "summary": summary}),
+                self._derived(
+                    event,
+                    "escalate",
+                    EventType.ESCALATION_REQUESTED,
+                    {**details, "summary": summary, "text": event.payload.get("text", "")},
+                ),
             )
         else:
             await self.producer.publish(
@@ -163,6 +168,11 @@ class Orchestrator:
         )
         routed = self._derived(event, "routed", EventType.AGENT_ROUTED, {**details, "escalated": decision.escalate})
         await self.producer.publish(AGENT_EVENTS, routed)
+        if not decision.escalate:
+            selected = {**details, "idempotency_key": f"virtual-agent-selected:{event.event_id}"}
+            await self.producer.publish(
+                AGENT_EVENTS, self._derived(event, "selected", EventType.VIRTUAL_AGENT_SELECTED, selected)
+            )
         await self.producer.publish(
             ANALYTICS, routed.model_copy(update={"event_id": derive_event_id(event.event_id, "routed-analytics")})
         )

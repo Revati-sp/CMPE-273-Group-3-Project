@@ -214,11 +214,18 @@ class TechnicalSupportAgent(VirtualAgent):
         return AgentReply("Could you describe what's happening, including any error message?")
 
 
+FAQ_OVERVIEW = (
+    "Our most frequently asked questions are about shipping times, returns within 30 days, "
+    "the 1-year warranty, support hours and international shipping. Ask me about any of them."
+)
+
+
 class FAQAgent(VirtualAgent):
     agent_type = "faq"
     display_name = "FAQ"
 
     _ANSWERS = (
+        (("faq", "frequently asked"), FAQ_OVERVIEW),
         (("shipping", "deliver"), "Standard shipping takes 3 to 5 business days and is free above $50."),
         (("warranty",), "All products have a 1-year limited warranty covering manufacturing defects."),
         (("return policy", "policy"), "Items can be returned within 30 days of delivery in original condition."),
@@ -259,8 +266,9 @@ class SupervisorAgent(VirtualAgent):
 
     async def respond(self, task: AgentTask) -> AgentReply:
         return AgentReply(
-            "I want to make sure you reach the right specialist. "
-            "Is this about a product, an order, a return, billing, or a technical problem?"
+            "Sorry, I didn't quite understand that. I want to make sure you reach the right specialist: "
+            "is this about a product, an order, a return, billing, or a technical problem? "
+            "If I still can't understand, I'll transfer you to a human agent."
         )
 
 

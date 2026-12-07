@@ -32,6 +32,9 @@ class Classification:
     wants_human: bool = False
     sensitive_topic: str | None = None
     signals: tuple[str, ...] = field(default=())
+    # A clear request that is outside every supported category (for example the weather).
+    # It goes straight to a human; an unclear message gets a clarifying question first.
+    unsupported: bool = False
 
 
 class LLMProvider(Protocol):
@@ -64,7 +67,8 @@ _KEYWORDS: dict[str, dict[str, int]] = {
         "headphones": 3, "laptop": 3, "camera": 3, "speaker": 3, "phone": 2, "sleeping bag": 3,
     },
     "faq": {
-        "hours": 3, "policy": 3, "shipping cost": 4, "how long": 2, "warranty": 3, "contact": 2,
+        "faq": 4, "frequently asked": 4, "hours": 3, "policy": 3, "shipping cost": 4, "how long": 2,
+        "warranty": 3, "contact": 2,
         "do you": 1, "location": 2, "open": 1, "international": 2,
     },
     "complaint": {
@@ -92,6 +96,13 @@ _SENSITIVE = {
     "fraud": re.compile(r"\b(fraud|fraudulent|chargeback|stolen card|unauthori[sz]ed)\b", re.I),
     "safety": re.compile(r"\b(injur(y|ed)|fire hazard|caught fire|unsafe|burned)\b", re.I),
 }
+# Topics no virtual agent handles. Only checked when no supported category matched.
+_UNSUPPORTED = re.compile(
+    r"\b(weather|forecast|temperature outside|rain(ing)?|snow(ing)?|news|headlines|sports?|score|stock market"
+    r"|stocks?|bitcoin|crypto|joke|recipe|movie|song|lyrics|politic(s|al)?|election|horoscope|lottery"
+    r"|translate|homework|capital of|who won)\b",
+    re.I,
+)
 _SPANISH = re.compile(r"\b(hola|gracias|pedido|dónde|donde|ayuda|quiero|necesito|por favor|factura)\b", re.I)
 
 
@@ -114,6 +125,7 @@ class RuleBasedProvider:
 
         sensitive = next((name for name, rx in _SENSITIVE.items() if rx.search(text)), None)
         wants_human = bool(_HUMAN_REQUEST.search(text))
+        unsupported = best == 0 and not wants_human and bool(_UNSUPPORTED.search(text))
         signals = tuple(
             name
             for name, on in (
@@ -121,6 +133,7 @@ class RuleBasedProvider:
                 ("negative_sentiment", sentiment <= -0.5),
                 ("sensitive_topic", sensitive is not None),
                 ("low_confidence", confidence < 0.5),
+                ("unsupported_request", unsupported),
             )
             if on
         )
@@ -132,6 +145,7 @@ class RuleBasedProvider:
             wants_human=wants_human,
             sensitive_topic=sensitive,
             signals=signals,
+            unsupported=unsupported,
         )
 
     async def summarize(self, transcript: list[dict]) -> str:

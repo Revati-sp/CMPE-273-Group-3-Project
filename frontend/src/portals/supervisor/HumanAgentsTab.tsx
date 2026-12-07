@@ -11,7 +11,7 @@ import { AGENT_STATUS_LABEL, humanize, type HumanAgent, relativeTime, staffApi }
 import { usePolling } from "../shared/usePolling";
 import { KpiStrip, TabHeading, useCustomerNames } from "./shared";
 
-const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = { available: "success", busy: "warning", offline: "neutral" };
+const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = { available: "success", busy: "warning", unavailable: "neutral", offline: "neutral" };
 
 /**
  * Tab 2: the human agents (Alice and Bob in the demo). Status is the agent's own choice and
@@ -63,7 +63,8 @@ export function HumanAgentsTab() {
             items={[
               { label: "Available", value: count("available"), tone: count("available") ? "success" : "warning" },
               { label: "Busy", value: count("busy"), tone: count("busy") ? "warning" : "neutral" },
-              { label: "Unavailable", value: count("offline"), tone: "neutral" },
+              { label: "Unavailable", value: count("unavailable"), tone: "neutral" },
+              { label: "Offline", value: count("offline"), tone: "neutral" },
               { label: "Online now", value: list.filter((a) => a.online).length, tone: "info" },
             ]}
           />

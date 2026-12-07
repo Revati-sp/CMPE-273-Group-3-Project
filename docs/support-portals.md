@@ -54,7 +54,7 @@ The human agent's dashboard shows:
 
 | Area | What it shows or does |
 |---|---|
-| Status | The agent's name and status, with **Set Available**, **Set Busy** and **Set Unavailable** buttons. Unavailable is the backend's `offline`. **Set Available** is disabled while the agent has a conversation. |
+| Status | The agent's name and status, with **Set Available**, **Set Busy** and **Set Unavailable** buttons. Unavailable is the agent's choice; **Offline** is shown when the agent is not signed in (no heartbeat). **Set Available** is disabled while the agent has a conversation. |
 | Assigned to you | Offers with the customer, sentiment, escalation reason and handoff summary, each with **Accept** and **Reject**. |
 | My conversations | The accepted conversation. |
 | Waiting queue | Customers waiting, with their queue position and how long they have waited. |
@@ -134,11 +134,11 @@ Every escalation follows the same path, whether automatic or started by a superv
 
 These rules are enforced in `services/human-agent-service` and tested in `tests/test_routing_rules.py`:
 
-1. An agent is offered a conversation only when they are enabled, Available, and have no open offer and no active conversation. So:
+1. An agent is offered a conversation only when they are enabled, online (a live heartbeat), Available, and have no open offer and no active conversation. Among those, the agent who came online first is offered it, and the assignment order (Alice 1, Bob 2) breaks ties; language, skills, load and idle time are not used. So:
    - with Alice and Bob both Available and the queue empty, both stay Available;
    - while Alice has an offer or a conversation, the next one goes to Bob, and the other way round;
    - when both are Busy or Unavailable, new conversations wait in the queue.
-2. The queue keeps its order: highest priority first, then oldest first. A conversation that waits past `QUEUE_TIMEOUT_SECONDS` moves ahead once.
+2. The queue is strictly first in, first out (`enqueued_at`, then the entry ID). Priority, VIP tier and long waits do not reorder it, and a conversation has at most one open queue entry (a unique index).
 3. A conversation starts only when the agent accepts it. An offer not accepted within `OFFER_TIMEOUT_SECONDS`, or rejected, returns to the queue (`conversation.requeued`) and goes to the next Available agent.
 4. Accepting makes the agent **Busy**. Resolving, or transferring back to the virtual agents or to another agent, makes them **Available** again when they have nothing else, and the next waiting customer is offered to them at once.
 5. An agent cannot set themselves Available while they have a conversation, a disabled agent cannot become Available at all, and a supervisor cannot change anyone's status.
@@ -164,7 +164,7 @@ Named events added or used by this workflow:
 | `human-agent.status.changed` | `chat.agent-events` | human-agent-service |
 | `conversation.requeued` | `chat.agent-events` | human-agent-service |
 
-Every event is an `EventEnvelope` with `event_id`, `tenant_id`, `conversation_id` and `customer_id` (except `human-agent.status.changed`, which has no conversation), plus `timestamp` and `correlation_id`. Every named event also has `payload.idempotency_key`.
+Every event is an `EventEnvelope` with `event_id`, `tenant_id`, `conversation_id` and `customer_id` (`human-agent.status.changed` carries them when the change belongs to a conversation, such as Busy on accept), plus `timestamp` and `correlation_id`. Every named event also has `payload.idempotency_key`.
 
 Event IDs are derived from the source event and the step, so a redelivered input produces the same ID, and consumers drop the duplicate. `customer.message.created` is the existing `customer_message` contract on `chat.messages`. It was not duplicated, so Chat Service's write path is untouched.
 
@@ -210,6 +210,8 @@ Start the stack (`docker compose up --build -d`) and open http://localhost:18080
 11. Recovery: in Customer One's window press **Disconnect**, then **Reconnect**. The session recovers, and replayed messages are not shown twice. To fail over a Chat Service replica, see **Chaos recovery workflow (live chat)** in the [README](../README.md#chaos-recovery-workflow-live-chat) (`docker compose stop chat-service`). The supervisor queue shows the conversation as Reconnecting or Recovering while it happens.
 
 This flow was run end to end against the Docker Compose stack in a headless browser before it was documented. Kubernetes failover was not run as part of it.
+
+Presence, the four statuses, idempotent operations, migrations, the supervisor API and the pluggable providers are described in [backend-fixes.md](backend-fixes.md).
 
 ## Tests
 

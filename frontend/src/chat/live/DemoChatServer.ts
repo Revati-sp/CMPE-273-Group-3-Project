@@ -42,9 +42,18 @@ const PODS = ["demo-chat-pod-a", "demo-chat-pod-b", "demo-chat-pod-c"];
 const AGENT = { id: "demo-agent-alex", name: "Alex Rivera" };
 
 /** Canned assistant replies by topic. All of them are simulated. */
+/** Same sentence as the real Supervisor virtual agent (virtual-agent-service, worker.TRANSFER_TEXT). */
+export const DEMO_TRANSFER = "I’m transferring your conversation to a human support agent.";
+
 export function demoReply(text: string): { reply: string; escalate: boolean } {
   const t = text.toLowerCase();
-  if (/human|person|agent|manager|someone real/.test(t)) return { reply: "Of course. I'm connecting you with a support agent now.", escalate: true };
+  if (/human|person|agent|manager|someone real/.test(t)) return { reply: `Of course. ${DEMO_TRANSFER}`, escalate: true };
+  if (/weather|forecast|news|sports|stock|joke|recipe|movie/.test(t))
+    return { reply: `That’s outside what our virtual assistants can help with. ${DEMO_TRANSFER}`, escalate: true };
+  if (/price|cost|recommend|product advisor/.test(t) && !/not working|return/.test(t))
+    return { reply: "The Summit Hiking Boots are $149.00 and the Trailhead 2-Person Tent is $189.00. Both are in stock.", escalate: false };
+  if (/faq|frequently asked/.test(t))
+    return { reply: "Our most frequently asked questions are about shipping times, returns within 30 days, the 1-year warranty and support hours.", escalate: false };
   if (/order|track|deliver|shipping|arrive/.test(t))
     return { reply: "Your order ORD-1002 (Summit Hiking Boots) is in transit and should arrive in 2 days. Tracking: TRK-ACME-1002.", escalate: false };
   if (/return|refund|exchange/.test(t))

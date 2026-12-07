@@ -8,7 +8,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, type Session, type Tenant } from "../api";
 
-const STORAGE_KEY = "engagehub.session";
+export const STORAGE_KEY = "engagehub.session";
 
 export const DEMO_TENANTS: Tenant[] = [
   { id: "acme", name: "Acme Outdoor", description: "Outdoor gear (demo data)", brand_color: "#0f766e" },
@@ -38,9 +38,9 @@ interface Stored {
   demo: boolean;
 }
 
-function load(): Stored | null {
+function load(key: string): Stored | null {
   try {
-    const raw = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null");
+    const raw = JSON.parse(sessionStorage.getItem(key) ?? "null");
     if (!raw) return null;
     return "session" in raw ? raw : { session: raw, demo: false }; // older builds stored the session alone
   } catch {
@@ -48,10 +48,10 @@ function load(): Stored | null {
   }
 }
 
-function save(value: Stored | null) {
+function save(key: string, value: Stored | null) {
   try {
-    if (value) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(value));
-    else sessionStorage.removeItem(STORAGE_KEY);
+    if (value) sessionStorage.setItem(key, JSON.stringify(value));
+    else sessionStorage.removeItem(key);
   } catch {
     // Storage is optional: the session then lasts until the page reloads.
   }
@@ -65,8 +65,12 @@ export function demoSession(tenantId = "acme"): Session {
   };
 }
 
-export function AuthProvider({ children, initial }: { children: ReactNode; initial?: Stored | null }) {
-  const [state, setState] = useState<Stored | null>(() => (initial === undefined ? load() : initial));
+/**
+ * ``storageKey`` keeps separate sign-ins apart: each portal (customer, agent, supervisor) uses
+ * its own key, so one browser tab can hold a different user per site.
+ */
+export function AuthProvider({ children, initial, storageKey = STORAGE_KEY }: { children: ReactNode; initial?: Stored | null; storageKey?: string }) {
+  const [state, setState] = useState<Stored | null>(() => (initial === undefined ? load(storageKey) : initial));
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [preferredTenant, setPreferredTenant] = useState("");
   const demo = state?.demo ?? false;
@@ -87,23 +91,23 @@ export function AuthProvider({ children, initial }: { children: ReactNode; initi
 
   const login = useCallback((session: Session) => {
     const next = { session, demo: false };
-    save(next);
+    save(storageKey, next);
     setState(next);
-  }, []);
+  }, [storageKey]);
   const logout = useCallback(() => {
-    save(null);
+    save(storageKey, null);
     setState(null);
-  }, []);
+  }, [storageKey]);
   const startDemo = useCallback((tenantId?: string) => {
     const next = { session: demoSession(tenantId), demo: true };
-    save(next);
+    save(storageKey, next);
     setState(next);
-  }, []);
+  }, [storageKey]);
   const switchDemoTenant = useCallback((tenantId: string) => {
     const next = { session: demoSession(tenantId), demo: true };
-    save(next);
+    save(storageKey, next);
     setState(next);
-  }, []);
+  }, [storageKey]);
 
   const value = useMemo<AuthState>(() => {
     const session = state?.session ?? null;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Session } from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import type { SessionStatus, SocketFactory } from "../../chat/live/types";
@@ -33,7 +33,9 @@ export interface ChatTransport {
  * /ws/customer/{tenant}/{conversation}; in demo mode (or when the user chooses it because the
  * backend is unreachable) the in-browser demo server stands in, and the page says so.
  */
-export function CustomerChatPage({ transport }: { transport?: ChatTransport }) {
+/** ``header`` replaces the default page header (the customer portal passes its own). */
+export function CustomerChatPage({ transport, header }: { transport?: ChatTransport; header?: ReactNode }) {
+  const title = header === undefined ? <PageHeader /> : header;
   const { session, demo, tenant } = useAuth();
   const [chatDemo, setChatDemo] = useState(false);
   const mode = demo || chatDemo ? "demo" : "live";
@@ -44,7 +46,7 @@ export function CustomerChatPage({ transport }: { transport?: ChatTransport }) {
   if (!allowed) {
     return (
       <>
-        <PageHeader />
+        {title}
         <Alert tone="info" title="Customer chat is for customer accounts">
           You are signed in as {session.user.role === "agent" ? "a support agent" : "an administrator"}. Sign in as a customer, or explore it in demo
           mode. <Button size="sm" onClick={() => setChatDemo(true)}>Open in demo mode</Button>
@@ -54,7 +56,7 @@ export function CustomerChatPage({ transport }: { transport?: ChatTransport }) {
   }
   return (
     <>
-      <PageHeader />
+      {title}
       {conversation.status === "loading" && <LoadingState label="Starting your conversation…" lines={3} />}
       {conversation.status === "error" && (
         <ErrorState title="Could not start a conversation" onRetry={conversation.retry}>
@@ -138,6 +140,11 @@ function ChatWorkspace({ session, tenantName, conversationId, resumed, mode, tra
           />
           <div className="eh-chat__banner">
             <RecoveryBanner snapshot={snapshot} onReconnect={() => client.reconnect()} onConnect={() => client.connect()} />
+            {snapshot.workflowState === "waiting_human" && (
+              <Alert tone="warning" title="Transferred to a human agent">
+                Your conversation is waiting for a human support agent. Stay in this chat: they will see everything said so far.
+              </Alert>
+            )}
           </div>
           <MessageList messages={snapshot.messages} demo={snapshot.demo} typing={snapshot.typing} />
           <div className="eh-chat__footer">
@@ -173,9 +180,11 @@ function useNoticeToasts(notices: { id: number; kind: string; text: string }[]) 
         : notice.kind === "replay" ? "Messages replayed"
         : notice.kind === "recovered" ? "Session recovered"
         : notice.kind === "handover" ? "Session moved to another pod"
+        : notice.kind === "transfer" ? "Transferred to a human agent"
+        : notice.kind === "agent" ? "A human agent joined"
         : notice.kind === "error" ? "Chat error"
         : "Connection update";
-      const tone = notice.kind === "error" ? "danger" : notice.kind === "recovered" ? "success" : notice.kind === "warning" || notice.kind === "handover" ? "warning" : "info";
+      const tone = notice.kind === "error" ? "danger" : notice.kind === "recovered" || notice.kind === "agent" ? "success" : notice.kind === "warning" || notice.kind === "handover" || notice.kind === "transfer" ? "warning" : "info";
       notify({ title, description: notice.text, tone });
     }
   }, [notices, notify]);

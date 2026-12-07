@@ -19,6 +19,10 @@
  *   retry_after_ms; server_draining, stale_owner and server restarts reconnect at once.
  */
 import type { ConnectionState } from "../../types/connection";
+
+/** The virtual agent's transfer message, and the queue's "number N in line" message. */
+const TRANSFER = /transferring (your conversation|you) to a human/i;
+const QUEUED = /number \d+ in line/i;
 import type {
   LiveChatSnapshot,
   LiveError,
@@ -532,13 +536,22 @@ export class LiveChatClient {
   }
 
   private trackAgent(message: LiveMessage): void {
+    const fresh = !message.replayed; // history replayed on (re)connect must not raise notices again
     if (message.senderType === "human_agent" && message.senderName) {
       this.update({ agentName: message.senderName, workflowState: "human_active" });
       return;
     }
     const joined = message.senderType === "system" ? /^(.+?) has joined the conversation/i.exec(message.text) : null;
-    if (joined) this.update({ agentName: joined[1], workflowState: "human_active" });
-    else if (message.senderType === "system" && /resolved/i.test(message.text)) this.update({ workflowState: "resolved" });
+    if (joined) {
+      if (fresh && this.snapshot.workflowState !== "human_active") this.notice("agent", `${joined[1]} joined the conversation.`);
+      this.update({ agentName: joined[1], workflowState: "human_active" });
+    } else if (message.senderType === "system" && /resolved/i.test(message.text)) {
+      this.update({ workflowState: "resolved" });
+    } else if (message.senderType !== "customer" && (TRANSFER.test(message.text) || QUEUED.test(message.text))) {
+      if (this.snapshot.workflowState === "human_active" || this.snapshot.workflowState === "waiting_human") return;
+      this.update({ workflowState: "waiting_human", agentName: "" });
+      if (fresh) this.notice("transfer", "Your conversation is being transferred to a human support agent.");
+    }
   }
 
   private async refreshStatus(): Promise<void> {

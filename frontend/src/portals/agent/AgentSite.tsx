@@ -18,6 +18,7 @@ import {
   agentFull,
   agentLimit,
   agentLoad,
+  canReceiveConversation,
   duration,
   humanize,
   type HumanAgent,
@@ -253,7 +254,12 @@ function AgentConversation({ session, entry, customerName, agents, busy, onResol
   });
   const context = usePolling(() => staffApi.context(token, entry.conversation_id), 60_000, [token, entry.conversation_id]);
   const resolved = snapshot.workflowState === "resolved";
-  const free = agents.filter((a) => a.status === "available" && a.enabled !== false && !agentFull(a));
+  const free = agents.filter((a) => canReceiveConversation(a, {
+    tenantId: user.tenant_id,
+    conversationId: entry.conversation_id,
+    ownerId: user.id,
+    offeredTo: entry.offered_to,
+  }));
   const sentiment = sentimentLabel(entry.sentiment, entry.frustrated);
   const customer = context.data?.customer;
 

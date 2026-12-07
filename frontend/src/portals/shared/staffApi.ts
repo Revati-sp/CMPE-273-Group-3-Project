@@ -76,6 +76,7 @@ export interface HumanAgent {
   active_conversation_id?: string | null;
   enabled?: boolean;
   online?: boolean;
+  tenant_id?: string;
   last_active_at?: string | null;
   languages?: string[];
   skills: string[];
@@ -200,6 +201,29 @@ export function agentFull(agent: HumanAgent | undefined, assignedCount = 0): boo
   if (!agent) return assignedCount > 0;
   const offer = agent.pending_offer ? 1 : 0;
   return agentLoad(agent, assignedCount) + offer >= agentLimit(agent);
+}
+
+export interface ConversationTarget {
+  tenantId: string;
+  conversationId: string;
+  ownerId?: string | null;
+  offeredTo?: string | null;
+}
+
+/**
+ * Who may be handed this conversation. Same rule for the agent workspace and the supervisor
+ * reassign list: enabled, online, Available, this tenant, and still under max_concurrent.
+ * The current owner and anyone already offered this conversation are not targets.
+ */
+export function canReceiveConversation(agent: HumanAgent, target: ConversationTarget): boolean {
+  if (agent.enabled === false || agent.online === false || agent.status !== "available") return false;
+  if (agent.tenant_id && agent.tenant_id !== target.tenantId) return false;
+  if (agentFull(agent)) return false;
+  if (target.ownerId && agent.id === target.ownerId) return false;
+  if (agent.current_conversation?.conversation_id === target.conversationId) return false;
+  if (target.offeredTo && agent.id === target.offeredTo) return false;
+  if (agent.pending_offer?.conversation_id === target.conversationId) return false;
+  return true;
 }
 
 function toMessage(e: StoredEvent, viewerId: string): LiveMessage {

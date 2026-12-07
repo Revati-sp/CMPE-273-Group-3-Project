@@ -134,16 +134,16 @@ Every escalation follows the same path, whether automatic or started by a superv
 
 These rules are enforced in `services/human-agent-service` and tested in `tests/test_routing_rules.py`:
 
-1. An agent is offered a conversation only when they are enabled, online (a live heartbeat), Available, and have no open offer and no active conversation. Among those, the agent who came online first is offered it, and the assignment order (Alice 1, Bob 2) breaks ties; language, skills, load and idle time are not used. So:
-   - with Alice and Bob both Available and the queue empty, both stay Available;
-   - while Alice has an offer or a conversation, the next one goes to Bob, and the other way round;
-   - when both are Busy or Unavailable, new conversations wait in the queue.
+1. An agent is offered a conversation only when they are enabled, online (a live heartbeat), Available, in the same tenant, and their workload is below `max_concurrent`. Workload counts open offers and active conversations. The default strategy, `production_capacity_aware`, offers the least-loaded eligible agent. Equal load goes to whoever came online first, then `assignment_order`, then the agent id. `demo_fixed_order` uses the same eligibility and offers the lowest `assignment_order` (Alice, then Bob in the classroom seed). Language and skills are not used. So:
+   - with Alice and Bob both Available and under capacity, both stay Available;
+   - while Alice is at `max_concurrent`, the next conversation goes to Bob, and the other way round;
+   - when every eligible agent is at capacity, Busy, or Unavailable, new conversations wait in the queue.
 2. The queue is strictly first in, first out (`enqueued_at`, then the entry ID). Priority, VIP tier and long waits do not reorder it, and a conversation has at most one open queue entry (a unique index).
 3. A conversation starts only when the agent accepts it. An offer not accepted within `OFFER_TIMEOUT_SECONDS`, or rejected, returns to the queue (`conversation.requeued`) and goes to the next Available agent.
 4. Accepting makes the agent **Busy** when the new conversation fills `max_concurrent`. Under that limit they stay **Available** and can take another. Resolving or transferring frees a slot, and they become **Available** again once they are under capacity. The next waiting customer is offered at once.
 5. An agent at capacity cannot set themselves Available, a disabled agent cannot become Available at all, and a supervisor cannot change anyone's status.
 6. Every assignment, acceptance, rejection, transfer and resolution runs in one database transaction, under a per-tenant advisory lock (`pg_advisory_xact_lock`). So a conversation is never assigned to two agents, and two agents can never both accept it.
-7. Transfers and reassignments only go to an agent who is enabled, Available, and under `max_concurrent`.
+7. Transfers and reassignments only go to an agent who is enabled, online, Available, in the same tenant, and under `max_concurrent`. The current owner, and anyone already offered that conversation, are not targets. An agent with `max_concurrent` 3 and one active conversation stays on the list.
 
 The wait estimate divides the conversations ahead by the free slots (`max_concurrent` minus the open offers and assignments). The classroom seed gives Alice and Bob `max_concurrent = 1`. `HUMAN_AGENT_ASSIGNMENT_STRATEGY=demo_fixed_order` offers to the lowest `assignment_order` (Alice, then Bob). The default, `production_capacity_aware`, offers to the least-loaded online agent and does not treat those names as special.
 

@@ -272,6 +272,44 @@ describe("supervisor console", () => {
     await user.click(screen.getByRole("button", { name: "Transfer to a human agent" }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("human/conversations/conv-1/takeover"))).toBe(true));
   });
+
+  it("reassigns only to an agent who still has capacity", async () => {
+    const user = userEvent.setup();
+    const owned = { conversation_id: "conv-1", customer_id: "cust-acme-customer1", status: "assigned", reason: "unsupported_request" };
+    stubFetch({
+      "session/conversations?limit=100": [conversation({
+        workflow_state: "human_active", assigned_agent_type: "human",
+        assigned_agent_id: "agent-acme-bob", assigned_agent_name: "Bob Reyes",
+      })],
+      "human/queue/overview": { entries: [entry({ status: "assigned", assigned_to: "agent-acme-bob", assigned_to_name: "Bob Reyes", offered_to: null })] },
+      "human/agents": [
+        agent({ status: "available", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 1, current_conversation: { ...owned, conversation_id: "conv-9" } }),
+        agent({ id: "agent-acme-full", name: "Full Agent", status: "available", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 3 }),
+        agent({ id: "agent-acme-busy", name: "Busy Agent", status: "busy", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 1 }),
+        agent({ id: "agent-acme-away", name: "Away Agent", status: "unavailable", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 0 }),
+        agent({ id: "agent-acme-off", name: "Disabled Agent", status: "available", online: true, enabled: false, tenant_id: "acme", max_concurrent: 3, active_conversations: 0 }),
+        agent({ id: "agent-globex-carol", name: "Carol Chen", status: "available", online: true, tenant_id: "globex", max_concurrent: 3, active_conversations: 0 }),
+        agent({ id: "agent-acme-bob", name: "Bob Reyes", status: "available", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 1, current_conversation: owned }),
+        agent({ id: "agent-acme-offered", name: "Offered Agent", status: "available", online: true, tenant_id: "acme", max_concurrent: 3, active_conversations: 0, pending_offer: { conversation_id: "conv-1", customer_id: "cust-acme-customer1", status: "offered", reason: "unsupported_request" } }),
+      ],
+      "orchestrator/agents/status": { agents: VA },
+      "customer/customers": CUSTOMERS,
+      "/status": { state: "active" },
+      "conversations/conv-1/messages": [],
+    });
+    renderApp("/supervisor/conversations");
+    await user.click(await screen.findByRole("button", { name: "View conversation with Customer One" }));
+    const options = within(screen.getByLabelText("Reassign to")).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toContain("Alice Morgan");
+    expect(options).not.toContain("Full Agent");
+    expect(options).not.toContain("Busy Agent");
+    expect(options).not.toContain("Away Agent");
+    expect(options).not.toContain("Disabled Agent");
+    expect(options).not.toContain("Carol Chen");
+    expect(options).not.toContain("Bob Reyes");
+    expect(options).not.toContain("Offered Agent");
+    expect(options.filter((name) => name !== "Choose an Available agent…")).toEqual(["Alice Morgan"]);
+  });
 });
 
 describe("conversation status", () => {

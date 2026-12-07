@@ -11,6 +11,7 @@ import type { Tone } from "../../types/connection";
 import { Transcript } from "../shared/Transcript";
 import {
   AGENT_STATUS_LABEL,
+  canReceiveConversation,
   type Conversation,
   duration,
   type HumanAgent,
@@ -281,8 +282,13 @@ export function ConversationsTab() {
               <div className="eh-transfer">
                 <SelectField label="Reassign to" value={target} onChange={(e) => setTarget(e.target.value)}>
                   <option value="">Choose an Available agent…</option>
-                  {humans
-                    .filter((a) => a.status === "available" && !a.current_conversation && !a.pending_offer)
+                  {(agents.data ?? [])
+                    .filter((a) => canReceiveConversation(a, {
+                      tenantId,
+                      conversationId: current.conversation.id,
+                      ownerId: current.entry?.assigned_to || current.conversation.assigned_agent_id,
+                      offeredTo: current.entry?.offered_to,
+                    }))
                     .map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </SelectField>
                 <Button variant="secondary" disabled={!target} loading={working} onClick={() => reassign(current)}>Reassign</Button>

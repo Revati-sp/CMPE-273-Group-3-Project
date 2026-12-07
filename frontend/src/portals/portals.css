@@ -125,7 +125,7 @@
 .eh-product__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--eh-space-4); }
 .eh-product__cta { background: #fff; color: var(--eh-navy); text-decoration: none; }
 .eh-product__cta:hover { background: var(--eh-teal-100); }
-.eh-product__textlink { color: #f7f4ec; font-weight: 600; }
+.eh-product__textlink { color: #f7f4ec; font-weight: 600; text-decoration: none; }
 .eh-product__textlink:hover { color: var(--eh-teal-100); }
 .eh-product__section { max-width: 1100px; margin: 0 auto; padding: var(--eh-space-7) var(--eh-space-6); }
 .eh-product__section h2 { margin: 0 0 var(--eh-space-5); color: var(--eh-navy); font-size: 32px; letter-spacing: -0.02em; }

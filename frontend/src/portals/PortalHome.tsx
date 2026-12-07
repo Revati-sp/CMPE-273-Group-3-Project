@@ -24,6 +24,12 @@ const CAPABILITIES = [
   },
 ];
 
+const DESKS = [
+  { id: "customer", text: "Customers ask for help and stay in one conversation, from a specialist through to a person." },
+  { id: "agent", text: "Support staff take the conversations a specialist hands over and talk with the customer live." },
+  { id: "supervisor", text: "See the specialists, the people on the desk, and every conversation waiting in the queue." },
+] as const;
+
 const PREVIEW = [
   { who: "Customer", text: "Where is order 1001?" },
   { who: "Orders", text: "It was delivered. Tracking number TRK-ACME-1001." },
@@ -97,7 +103,7 @@ export function PortalHome() {
                 <Link to={portal.base} className={`eh-portal-card eh-portal--${portal.id}`}>
                   <span className="eh-portal-card__icon" aria-hidden="true"><Icon name={portal.icon} size={26} /></span>
                   <span className="eh-portal-card__name">{portal.name}</span>
-                  <span className="eh-portal-card__text">{portal.description}</span>
+                  <span className="eh-portal-card__text">{DESKS.find((desk) => desk.id === portal.id)?.text}</span>
                   <span className="eh-portal-card__go">Open <Icon name="send" size={14} /></span>
                 </Link>
               </li>

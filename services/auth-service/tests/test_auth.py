@@ -98,3 +98,39 @@ def test_me_requires_a_valid_token(client):
     assert client.get("/me").status_code == 401
     token = login(client).json()["access_token"]
     assert client.get("/me", headers={"Authorization": f"Bearer {token}"}).json()["tenant_id"] == "acme"
+
+
+def bearer(response):
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def test_mock_portal_accounts_sign_in_with_their_roles(client):
+    for email, role in (
+        ("customer1@acme.example", "customer"),
+        ("customer2@acme.example", "customer"),
+        ("supervisor@acme.example", "admin"),
+        ("alice@acme.example", "agent"),
+        ("bob@acme.example", "agent"),
+    ):
+        response = login(client, email=email)
+        assert response.status_code == 200 and response.json()["user"]["role"] == role
+
+
+def test_a_supervisor_creates_an_agent_sign_in_in_their_tenant(client):
+    supervisor = bearer(login(client, email="supervisor@acme.example"))
+    body = {"email": "casey@acme.example", "name": "Casey Park", "password": "casey-password"}
+    created = client.post("/agents", json=body, headers=supervisor)
+    assert created.status_code == 201
+    assert created.json()["id"] == "agent-acme-casey"
+    assert created.json()["role"] == "agent" and created.json()["tenant_id"] == "acme"
+    assert "password" not in created.text
+    assert login(client, email="casey@acme.example", password="casey-password").json()["user"]["role"] == "agent"
+    assert client.post("/agents", json=body, headers=supervisor).status_code == 409
+
+
+def test_only_supervisors_create_agent_sign_ins(client):
+    body = {"email": "x@acme.example", "name": "X", "password": "long-enough"}
+    assert (
+        client.post("/agents", json=body, headers=bearer(login(client, email="alice@acme.example"))).status_code == 403
+    )
+    assert client.post("/agents", json=body, headers=bearer(login(client))).status_code == 403

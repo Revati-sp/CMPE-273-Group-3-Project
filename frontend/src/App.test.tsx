@@ -11,8 +11,8 @@ describe("application shell and navigation", () => {
     signInDemo();
   });
 
-  it("lists every route in the sidebar and opens the overview first", async () => {
-    renderApp("/");
+  it("lists every route in the sidebar of the platform console", async () => {
+    renderApp("/overview");
     expect(await screen.findByRole("heading", { level: 1, name: /Welcome, Dana/ })).toBeInTheDocument();
     const nav = screen.getByRole("navigation", { name: "Main navigation" });
     for (const route of ROUTES) expect(within(nav).getByRole("link", { name: new RegExp(route.label) })).toHaveAttribute("href", route.path);

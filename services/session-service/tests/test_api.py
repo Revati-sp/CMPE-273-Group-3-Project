@@ -89,3 +89,14 @@ def test_failed_publish_rolls_back_the_rating(client):
 def test_hot_session_endpoint_is_staff_only(client):
     assert client.get("/sessions/c1", headers=auth_headers()).status_code == 403
     assert client.get("/sessions/c1", headers=auth_headers(subject="a", role="agent")).status_code == 404
+
+
+def test_staff_list_shows_each_conversations_last_message(client):
+    seed(client, message(1), message(2), message(3))
+    seed(client, message(1, "other"))
+    admin = auth_headers(subject="a", role="admin")
+    rows = {c["id"]: c for c in client.get("/conversations", headers=admin).json()}
+    assert rows["c1"]["last_message"]["text"] == "t3"
+    assert rows["c1"]["last_message"]["sequence_number"] == 3
+    assert rows["c1"]["last_message"]["sender_type"] == "customer"
+    assert rows["other"]["last_message"]["text"] == "t1"

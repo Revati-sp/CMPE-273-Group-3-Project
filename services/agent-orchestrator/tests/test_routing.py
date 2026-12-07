@@ -132,7 +132,9 @@ async def test_message_becomes_task_for_the_right_agent(setup):
     tasks = kafka.events(agent_task_topic("order_tracking"))
     assert len(tasks) == 1
     assert tasks[0].correlation_id == "corr-1" and tasks[0].payload["source_message_id"] == "m1"
-    assert len(kafka.events(ANALYTICS)) == 1 and len(kafka.events(AGENT_EVENTS)) == 1
+    assert len(kafka.events(ANALYTICS)) == 1
+    agent_events = [e.event_type for e in kafka.events(AGENT_EVENTS)]
+    assert agent_events == [EventType.AGENT_ROUTED, EventType.VIRTUAL_AGENT_SELECTED]
 
 
 async def test_replayed_input_produces_identical_event_ids(setup):

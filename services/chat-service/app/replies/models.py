@@ -1,9 +1,10 @@
 """The durable, append-only reply log in PostgreSQL. The source of truth for replay."""
 
 from datetime import datetime
+from pathlib import Path
 
 from engagehub_common.events import utcnow
-from sqlalchemy import BigInteger, DateTime, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -43,12 +44,17 @@ class ChatMessage(ReplyBase):
         # client_message_id can appear once per conversation, which makes client retries idempotent.
         UniqueConstraint("conversation_id", "client_message_id", name="uq_chat_messages_conversation_client"),
         Index("ix_chat_messages_conversation_sequence", "conversation_id", "sequence_number"),
+        Index("ix_chat_messages_tenant_conversation", "tenant_id", "conversation_id", "sequence_number"),
     )
 
     id: Mapped[int] = mapped_column(Integer().with_variant(BigInteger, "postgresql"), primary_key=True)
     message_id: Mapped[str] = mapped_column(String(64))
     client_message_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    conversation_id: Mapped[str] = mapped_column(String(64))
+    # Every message belongs to a conversation row: MessageLog appends under that row's lock.
+    conversation_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("chat_conversations.conversation_id", ondelete="CASCADE", name="fk_chat_messages_conversation"),
+    )
     tenant_id: Mapped[str] = mapped_column(String(64), default="")
     event_type: Mapped[str] = mapped_column(String(32), default="")
     customer_id: Mapped[str] = mapped_column(String(128), default="")
@@ -74,6 +80,7 @@ class HandoverRecord(ReplyBase):
     __table_args__ = (
         UniqueConstraint("conversation_id", "to_generation", name="uq_chat_session_handovers_generation"),
         Index("ix_chat_session_handovers_conversation", "conversation_id", "started_at"),
+        Index("ix_chat_session_handovers_tenant", "tenant_id", "conversation_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer().with_variant(BigInteger, "postgresql"), primary_key=True)
@@ -121,30 +128,11 @@ class ConversationEventRecord(ReplyBase):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-# Columns added after the table first shipped. create_all() does not alter existing tables,
-# so on PostgreSQL they are added (idempotently) and backfilled at startup.
-_MIGRATIONS = (
-    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64) NOT NULL DEFAULT ''",
-    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS customer_id VARCHAR(128) NOT NULL DEFAULT ''",
-    "UPDATE chat_messages AS m SET tenant_id = c.tenant_id, customer_id = c.customer_id "
-    "FROM chat_conversations AS c WHERE m.conversation_id = c.conversation_id AND m.tenant_id = ''",
-    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS client_message_id VARCHAR(64)",
-    "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS event_type VARCHAR(32) NOT NULL DEFAULT ''",
-    "UPDATE chat_messages SET event_type = CASE sender_type WHEN 'customer' THEN 'customer_message' "
-    "WHEN 'human_agent' THEN 'human_message' WHEN 'system' THEN 'system_message' ELSE 'agent_message' END "
-    "WHERE event_type = ''",
-    # On a new database this index already exists (it backs the unique constraint), so this is a no-op.
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_messages_conversation_client "
-    "ON chat_messages (conversation_id, client_message_id)",
-)
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 
 
-async def migrate(db) -> None:
-    from sqlalchemy import text
-
-    if db.dialect != "postgresql":
-        return
-    async with db.engine.begin() as conn:
-        await conn.execute(text("SELECT pg_advisory_xact_lock(7219005)"))  # one replica at a time
-        for statement in _MIGRATIONS:
-            await conn.execute(text(statement))
+async def migrate(db) -> list[str]:
+    """Bring the schema up to date: versioned SQL migrations on PostgreSQL (migrations/),
+    the models on SQLite. Columns added after the table first shipped, and their backfills,
+    are in migrations/0002_upgrade_existing.sql."""
+    return await db.migrate(MIGRATIONS, ReplyBase)

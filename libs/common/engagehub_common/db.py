@@ -72,6 +72,16 @@ class Database:
                 await conn.execute(text(f"SELECT pg_advisory_xact_lock({_SCHEMA_LOCK_ID})"))
             await conn.run_sync(base.metadata.create_all)
 
+    async def migrate(self, directory, base: type[DeclarativeBase]) -> list[str]:
+        """PostgreSQL: apply the versioned SQL migrations in ``directory`` (migrations.py).
+        SQLite (unit tests): create the schema from the models instead."""
+        if self.dialect != "postgresql":
+            await self.create_schema(base)
+            return []
+        from engagehub_common.migrations import apply_migrations
+
+        return await apply_migrations(self.engine, directory)
+
     async def ping(self) -> None:
         async with self.engine.connect() as conn:
             await conn.execute(text("SELECT 1"))

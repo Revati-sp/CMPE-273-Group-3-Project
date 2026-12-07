@@ -1,3 +1,4 @@
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -39,9 +40,36 @@ def context_backend(request: httpx.Request) -> httpx.Response:
     return httpx.Response(404)
 
 
+# With TEST_POSTGRES_URL set, every test runs against PostgreSQL through the versioned
+# migrations (real row locks and advisory locks); otherwise on SQLite from the models.
+POSTGRES_URL = os.environ.get("TEST_POSTGRES_URL")
+
+
+def reset_postgres(url: str) -> None:
+    import asyncio
+
+    from engagehub_common.db import Database
+    from sqlalchemy import text
+
+    async def drop() -> None:
+        db = Database(url)
+        async with db.engine.begin() as conn:
+            for table in ("agent_assignments", "agent_status_changes", "queue_entries", "internal_notes",
+                          "human_agents", "schema_migrations"):  # fmt: skip
+                await conn.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+        await db.dispose()
+
+    asyncio.run(drop())
+
+
 @pytest.fixture
 def client():
     runtime = memory_runtime("human-agent-service")
+    if POSTGRES_URL:
+        from engagehub_common.db import Database
+
+        reset_postgres(POSTGRES_URL)
+        runtime.db = Database(POSTGRES_URL)
     http = httpx.AsyncClient(transport=httpx.MockTransport(context_backend))
     app = create_app(runtime=runtime, history=NoHistory(), http=http)
     with TestClient(app) as test_client:
@@ -52,6 +80,10 @@ def client():
             SessionState(conversation_id="c1", session_id="s", tenant_id="acme", customer_id="cust-1"),
         )
         yield test_client
+        if POSTGRES_URL:
+            # An injected runtime is not closed by the app: release its connections here,
+            # on the event loop that opened them.
+            test_client.portal.call(runtime.db.dispose)
 
 
 def handoff(client, conv="c1", event_id=None, tenant="acme", **payload):

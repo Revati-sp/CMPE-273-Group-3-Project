@@ -45,7 +45,6 @@ from app.replies.consumer import TRANSIENT_ERRORS, AgentResponseConsumer, ReplyC
 from app.replies.cursor import CursorStore
 from app.replies.hub import ReplyHub
 from app.replies.log import ConversationOwnedElsewhere, MessageLog
-from app.replies.models import ReplyBase
 from app.replies.models import migrate as migrate_reply_log
 from app.replies.schemas import ID_PATTERN, SequencedMessage, VirtualAgentReplyProduced
 from app.replies.session import SessionSnapshotStore
@@ -153,8 +152,7 @@ def create_app(runtime: Runtime | None = None, history=None, pod_name: str | Non
     settings = ServiceSettings(service_name="chat-service")
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
-        await rt.db.create_schema(ReplyBase)
-        await migrate_reply_log(rt.db)
+        await migrate_reply_log(rt.db)  # versioned migrations (migrations/); the models on SQLite
         store = SessionStore(rt.redis, settings.session_ttl_seconds)
         client = history or GrpcHistoryClient(settings.session_grpc_target, settings.jwt_secret, settings.service_name)
         core = ChatCore(settings, store, rt.producer, client, pod_name=pod_name)

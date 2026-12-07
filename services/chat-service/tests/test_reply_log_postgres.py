@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 from app.replies.log import MessageLog
-from app.replies.models import ReplyBase
+from app.replies.models import ReplyBase, migrate
 from engagehub_common.db import Database, ensure_database
 
 URL = os.environ.get("TEST_POSTGRES_URL")
@@ -22,11 +22,18 @@ pytestmark = pytest.mark.skipif(not URL, reason="set TEST_POSTGRES_URL to run ag
 async def message_log():
     await ensure_database(URL)  # also exercises database creation on an existing server
     db = Database(URL)
-    async with db.engine.begin() as conn:
-        await conn.run_sync(ReplyBase.metadata.drop_all)
-    await db.create_schema(ReplyBase)
+    await reset(db)
+    await migrate(db)  # the versioned migrations, as on a real start-up
     yield MessageLog(db)
     await db.dispose()
+
+
+async def reset(db) -> None:
+    from sqlalchemy import text
+
+    async with db.engine.begin() as conn:
+        await conn.run_sync(ReplyBase.metadata.drop_all)
+        await conn.execute(text("DROP TABLE IF EXISTS schema_migrations"))
 
 
 def append(log, conversation_id, n, message_id=None):
@@ -78,12 +85,11 @@ async def test_messages_carry_tenant_and_customer(message_log):
 
 async def test_migration_adds_and_backfills_columns_on_an_old_table():
     """A database created before tenant_id and customer_id existed is upgraded in place."""
-    from app.replies.models import migrate
     from sqlalchemy import text
 
     db = Database(URL)
+    await reset(db)
     async with db.engine.begin() as conn:
-        await conn.run_sync(ReplyBase.metadata.drop_all)
         await conn.execute(text(
             "CREATE TABLE chat_conversations (conversation_id VARCHAR(64) PRIMARY KEY, tenant_id VARCHAR(64), "
             "customer_id VARCHAR(128), last_sequence BIGINT, created_at TIMESTAMPTZ)"
@@ -105,6 +111,11 @@ async def test_migration_adds_and_backfills_columns_on_an_old_table():
     async with db.engine.connect() as conn:
         row = (await conn.execute(text("SELECT tenant_id, customer_id FROM chat_messages"))).one()
     assert tuple(row) == ("acme", "cust-1")
-    async with db.engine.begin() as conn:
-        await conn.run_sync(ReplyBase.metadata.drop_all)
+    async with db.engine.connect() as conn:
+        versions = (await conn.execute(text("SELECT version FROM schema_migrations ORDER BY version"))).scalars().all()
+        foreign_keys = (await conn.execute(text(
+            "SELECT conname FROM pg_constraint WHERE conname = 'fk_chat_messages_conversation'"
+        ))).scalars().all()  # fmt: skip
+    assert versions == ["0001", "0002"] and foreign_keys == ["fk_chat_messages_conversation"]
+    await reset(db)
     await db.dispose()

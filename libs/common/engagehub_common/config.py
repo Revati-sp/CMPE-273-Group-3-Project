@@ -45,6 +45,8 @@ class ServiceSettings(BaseSettings):
     llm_provider: str = "rules"
     worker_heartbeat_ttl_seconds: int = 15
     offer_timeout_seconds: int = 30
+    # A human agent is online while their dashboard refreshes this Redis heartbeat.
+    human_agent_heartbeat_ttl_seconds: int = 60
     queue_timeout_seconds: int = 900
     average_handle_seconds: int = 240
 

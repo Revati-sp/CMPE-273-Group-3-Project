@@ -31,7 +31,8 @@ DEMO_AGENTS = (
 
 
 class StatusRequest(BaseModel):
-    status: Literal["available", "busy", "offline"]
+    # "offline" is the older name of "unavailable"; it is stored as unavailable.
+    status: Literal["available", "busy", "unavailable", "offline"]
 
 
 class NoteRequest(BaseModel):

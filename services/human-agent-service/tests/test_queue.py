@@ -1,4 +1,5 @@
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -140,13 +141,13 @@ def test_transfer_to_colleague_then_accept(client):
     set_status(client, BOB, "available")
     handoff(client)
     wait_for(lambda: queue(client, ALICE)["offers"] or queue(client, BOB)["offers"])
-    # Billing intent matches Bob's skill.
-    assert queue(client, BOB)["offers"]
-    client.post("/queue/c1/accept", headers=BOB)
-    response = client.post("/conversations/c1/transfer", json={"target_agent_id": "agent-acme-alice"}, headers=BOB)
+    # Alice came online first, so she is offered it (skills do not decide the demo order).
+    assert queue(client, ALICE)["offers"]
+    client.post("/queue/c1/accept", headers=ALICE)
+    response = client.post("/conversations/c1/transfer", json={"target_agent_id": "agent-acme-bob"}, headers=ALICE)
     assert response.status_code == 200
-    assert queue(client, ALICE)["offers"][0]["conversation_id"] == "c1"
-    assert client.post("/queue/c1/accept", headers=ALICE).status_code == 200
+    assert queue(client, BOB)["offers"][0]["conversation_id"] == "c1"
+    assert client.post("/queue/c1/accept", headers=BOB).status_code == 200
 
 
 def test_transfer_back_to_virtual_agents(client):
@@ -226,10 +227,10 @@ def test_customers_cannot_use_the_agent_api(client):
     assert client.put("/agents/me/status", json={"status": "busy"}, headers=customer).status_code == 403
 
 
-def agent(agent_id, status="available", languages=("en",), skills=(), last=None):
+def agent(agent_id, status="available", order=100, enabled=True):
     return HumanAgent(
-        id=agent_id, tenant_id="acme", name=agent_id, status=status, languages=list(languages),
-        skills=list(skills), max_concurrent=2, last_assigned_at=last,
+        id=agent_id, tenant_id="acme", name=agent_id, status=status, languages=["en"], skills=[],
+        max_concurrent=1, assignment_order=order, enabled=enabled,
     )  # fmt: skip
 
 
@@ -237,20 +238,32 @@ def entry(**kwargs):
     return QueueEntry(**{"tenant_id": "acme", "intent": "unknown", "language": "en", "rejected_by": [], **kwargs})
 
 
-def test_pick_agent_ranking():
-    assert pick_agent(entry(language="es"), [agent("a"), agent("b", languages=("en", "es"))], {}).id == "b"
-    assert pick_agent(entry(intent="billing"), [agent("a"), agent("b", skills=("billing",))], {}).id == "b"
-    assert pick_agent(entry(), [agent("a"), agent("b")], {"a": 1}).id == "b"
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
 
-def test_pick_agent_excludes_unavailable_full_rejected_and_other_tenants():
-    assert pick_agent(entry(), [agent("a", status="busy")], {}) is None
-    assert pick_agent(entry(), [agent("a", status="offline")], {}) is None
-    assert pick_agent(entry(), [agent("a")], {"a": 2}) is None
-    assert pick_agent(entry(rejected_by=["a"]), [agent("a")], {}) is None
+def test_pick_agent_takes_whoever_came_online_first_then_the_assignment_order():
+    alice, bob = agent("alice", order=1), agent("bob", order=2)
+    assert pick_agent(entry(), [bob, alice], {}, {"alice": T0, "bob": T0}).id == "alice"  # tie: order
+    later = T0 + timedelta(minutes=1)
+    assert pick_agent(entry(), [alice, bob], {}, {"alice": later, "bob": T0}).id == "bob"  # Bob logged in first
+    # Language and skills do not change the order.
+    spanish = entry(language="es", intent="billing")
+    bob.languages, bob.skills = ["en", "es"], ["billing"]
+    assert pick_agent(spanish, [alice, bob], {}, {"alice": T0, "bob": T0}).id == "alice"
+
+
+def test_pick_agent_needs_an_online_available_enabled_idle_agent():
+    online = {"a": T0}
+    assert pick_agent(entry(), [agent("a")], {}, online).id == "a"
+    assert pick_agent(entry(), [agent("a")], {}, {}) is None  # no heartbeat: offline
+    assert pick_agent(entry(), [agent("a", status="busy")], {}, online) is None
+    assert pick_agent(entry(), [agent("a", status="unavailable")], {}, online) is None
+    assert pick_agent(entry(), [agent("a", enabled=False)], {}, online) is None
+    assert pick_agent(entry(), [agent("a")], {"a": 1}, online) is None  # one conversation at a time
+    assert pick_agent(entry(rejected_by=["a"]), [agent("a")], {}, online) is None
     other = agent("x")
     other.tenant_id = "globex"
-    assert pick_agent(entry(), [other], {}) is None
+    assert pick_agent(entry(), [other], {}, {"x": T0}) is None
 
 
 def test_wait_estimate_scales_with_capacity():

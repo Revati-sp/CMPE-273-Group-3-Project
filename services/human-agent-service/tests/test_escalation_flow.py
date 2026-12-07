@@ -16,23 +16,25 @@ from tests.test_queue import ALICE, BOB, CAROL, handoff, queue, set_status, wait
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def test_higher_priority_is_ahead_of_an_older_lower_priority(client):
+def test_the_queue_is_strictly_first_in_first_out(client):
+    """Priority no longer reorders the queue: the older conversation stays first."""
     client.portal.call(
         client.store.create,
         SessionState(conversation_id="c2", session_id="s2", tenant_id="acme", customer_id="cust-1"),
     )
     handoff(client, "c1", priority=1)
+    wait_for(lambda: len(queue(client)["waiting"]) == 1)
     handoff(client, "c2", priority=5)
     wait_for(lambda: len(queue(client)["waiting"]) == 2)
-    assert [item["conversation_id"] for item in queue(client)["waiting"]] == ["c2", "c1"]
+    assert [item["conversation_id"] for item in queue(client)["waiting"]] == ["c1", "c2"]
 
 
-def test_a_wait_past_the_limit_moves_ahead_once(client):
+def test_a_long_wait_is_not_promoted(client):
     client.app.state.queue.settings.queue_timeout_seconds = -1
     handoff(client, priority=1)
-    wait_for(lambda: queue(client)["waiting"] and queue(client)["waiting"][0]["timed_out"])
+    wait_for(lambda: queue(client)["waiting"])
     entry = queue(client)["waiting"][0]
-    assert entry["priority"] == 4 and entry["reason"].startswith("queue_timeout")
+    assert entry["priority"] == 1 and not entry["timed_out"] and not entry["reason"].startswith("queue_timeout")
 
 
 def test_handoff_summary_is_rules_based_and_a_duplicate_event_is_ignored(client):
@@ -107,14 +109,14 @@ def test_transfer_publishes_the_named_event(client):
     set_status(client, ALICE, "available")
     set_status(client, BOB, "available")
     handoff(client)
-    wait_for(lambda: queue(client, BOB)["offers"])
-    client.post("/queue/c1/accept", headers=BOB)
+    wait_for(lambda: queue(client, ALICE)["offers"])  # Alice came online first
+    client.post("/queue/c1/accept", headers=ALICE)
     assert (
-        client.post("/conversations/c1/transfer", json={"target_agent_id": "agent-acme-alice"}, headers=BOB).status_code
+        client.post("/conversations/c1/transfer", json={"target_agent_id": "agent-acme-bob"}, headers=ALICE).status_code
         == 200
     )
     named = [e for e in client.kafka.events(AGENT_EVENTS) if e.event_type == EventType.CONVERSATION_TRANSFERRED]
-    assert named and named[0].payload["target_agent_id"] == "agent-acme-alice"
+    assert named and named[0].payload["target_agent_id"] == "agent-acme-bob"
     assert named[0].payload["idempotency_key"]
 
 

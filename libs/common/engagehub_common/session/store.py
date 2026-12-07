@@ -132,6 +132,10 @@ class SessionState(BaseModel):
     uncertain_count: int = 0
     negative_count: int = 0
     last_intent: str = ""
+    # Human queue, written by human-agent-service: "waiting", "offered" or "assigned", and the
+    # 1-based position while waiting (0 otherwise).
+    queue_state: str = ""
+    queue_position: int = 0
     created_at: str = ""
     expires_at: str = ""
 

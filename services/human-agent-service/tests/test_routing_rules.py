@@ -11,7 +11,7 @@ import threading
 from engagehub_common.events import EventType
 from engagehub_common.session.store import SessionState
 from engagehub_common.testing import auth_headers
-from engagehub_common.topics import AGENT_EVENTS, CHAT_MESSAGES
+from engagehub_common.topics import AGENT_EVENTS, CHAT_MESSAGES, SESSION_EVENTS
 
 pytest_plugins = ("tests.test_queue",)
 
@@ -296,3 +296,142 @@ def test_supervisor_reassign_moves_the_busy_state(client):
     assert response.status_code == 200
     listed = agents(client)
     assert listed[target]["status"] == "busy" and listed[owner]["status"] == "available"
+
+
+# Presence, statuses, idempotency, history (backend-fixes)
+
+
+def leave(client, agent_id):
+    """The agent's dashboard closed: their heartbeat expires."""
+    client.portal.call(client.app.state.queue.presence.leave, "acme", agent_id)
+
+
+def test_an_agent_without_a_heartbeat_is_offline_and_not_offered_work(client):
+    both_available(client)
+    leave(client, "agent-acme-alice")
+    leave(client, "agent-acme-bob")
+    listed = agents(client)
+    assert listed["agent-acme-alice"]["status"] == "offline" and listed["agent-acme-alice"]["online"] is False
+    assert listed["agent-acme-alice"]["chosen_status"] == "available"
+    escalate(client, "c1")
+    wait_for(lambda: entries(client).get("c1", {}).get("status") == "waiting")
+    # Opening the dashboard again (a heartbeat) brings the agent online and dispatches the queue.
+    assert client.get("/agents/me", headers=BOB).status_code == 200
+    assert offered_to(client, "c1") == "agent-acme-bob"
+
+
+def test_the_agent_who_logged_in_first_is_offered_first(client):
+    set_status(client, BOB, "available")  # Bob logs in first
+    set_status(client, ALICE, "available")
+    escalate(client, "c1")
+    assert offered_to(client, "c1") == "agent-acme-bob"
+
+
+def test_with_equal_login_times_alice_comes_before_bob(client):
+    both_available(client)
+    presence = client.app.state.queue.presence
+    same = "2026-12-01T09:00:00+00:00"
+    for agent_id in ("agent-acme-alice", "agent-acme-bob"):
+        client.portal.call(client.app.state.queue.rt.redis.set, presence.key("acme", agent_id), same)
+    escalate(client, "c1")
+    assert offered_to(client, "c1") == "agent-acme-alice"
+
+
+def test_unavailable_is_the_agents_choice_and_offline_is_an_alias(client):
+    set_status(client, ALICE, "unavailable")
+    assert agents(client)["agent-acme-alice"]["status"] == "unavailable"
+    set_status(client, ALICE, "offline")  # older clients
+    assert agents(client)["agent-acme-alice"]["status"] == "unavailable"
+    assert client.put("/agents/me/status", json={"status": "away"}, headers=ALICE).status_code == 422
+
+
+def test_accept_reject_transfer_and_resolve_are_idempotent(client):
+    both_available(client)
+    escalate(client, "c1")
+    owner = accept(client, "c1")
+    again = client.post("/queue/c1/accept", headers=NAMES[owner])
+    assert again.status_code == 200 and again.json()["assigned_to"] == owner
+    accepted = [e for e in client.kafka.events(AGENT_EVENTS) if e.event_type == EventType.HUMAN_AGENT_ACCEPTED]
+    assert len(accepted) == 1  # the repeat published nothing
+
+    target = other(owner)
+    body = {"target_agent_id": target}
+    assert client.post("/conversations/c1/transfer", json=body, headers=NAMES[owner]).status_code == 200
+    assert client.post("/conversations/c1/transfer", json=body, headers=NAMES[owner]).status_code == 200
+    transferred = [e for e in client.kafka.events(AGENT_EVENTS) if e.event_type == EventType.CONVERSATION_TRANSFERRED]
+    assert len(transferred) == 1
+
+    assert client.post("/queue/c1/reject", headers=NAMES[target]).status_code == 200
+    assert client.post("/queue/c1/reject", headers=NAMES[target]).status_code == 200
+    rejected = [e for e in client.kafka.events(AGENT_EVENTS) if e.event_type == EventType.HUMAN_AGENT_REJECTED]
+    assert len(rejected) == 1
+
+    offered_to(client, "c1")
+    final = entries(client)["c1"]["offered_to"]
+    assert client.post("/queue/c1/accept", headers=NAMES[final]).status_code == 200
+    assert client.post("/conversations/c1/resolve", headers=NAMES[final]).status_code == 200
+    assert client.post("/conversations/c1/resolve", headers=NAMES[final]).status_code == 200
+    resolved = [e for e in client.kafka.events(SESSION_EVENTS) if e.event_type == EventType.CONVERSATION_RESOLVED]
+    assert len(resolved) == 1
+
+
+def test_a_second_escalation_of_a_queued_conversation_is_not_queued_twice(client):
+    set_status(client, ALICE, "unavailable")
+    set_status(client, BOB, "unavailable")
+    escalate(client, "c1")
+    wait_for(lambda: "c1" in entries(client))
+    handoff(client, "c1", event_id="handoff-c1-again", intent="unknown")  # a different event, same conversation
+    escalate(client, "c2")
+    wait_for(lambda: "c2" in entries(client))
+    assert [e["conversation_id"] for e in queue(client)["waiting"]] == ["c1", "c2"]
+
+
+def test_assignments_and_status_changes_are_recorded(client):
+    from app.models import AgentAssignment, AgentStatusChange
+    from sqlalchemy import select
+
+    both_available(client)
+    escalate(client, "c1")
+    owner = accept(client, "c1")
+    client.post("/conversations/c1/resolve", headers=NAMES[owner])
+
+    async def rows(model):
+        async with client.app.state.queue.db.session() as session:
+            return list((await session.scalars(select(model).order_by(model.created_at))).all())
+
+    steps = [(a.action, a.agent_id) for a in client.portal.call(rows, AgentAssignment) if a.conversation_id == "c1"]
+    assert steps == [("offered", owner), ("accepted", owner), ("resolved", owner)]
+    changes = [
+        (c.previous_status, c.status, c.conversation_id)
+        for c in client.portal.call(rows, AgentStatusChange)
+        if c.agent_id == owner
+    ]
+    assert ("available", "busy", "c1") in changes and ("busy", "available", None) in changes
+
+
+def test_the_status_change_event_carries_the_conversation(client):
+    both_available(client)
+    escalate(client, "c1")
+    owner = accept(client, "c1")
+    busy = [
+        e for e in client.kafka.events(AGENT_EVENTS)
+        if e.event_type == EventType.HUMAN_AGENT_STATUS_CHANGED and e.payload["status"] == "busy"
+    ]  # fmt: skip
+    [event] = busy
+    assert event.tenant_id == "acme" and event.conversation_id == "c1" and event.customer_id == "cust-1"
+    assert event.payload["agent_id"] == owner and event.payload["timestamp"] and event.payload["idempotency_key"]
+    assert event.correlation_id
+
+
+def test_the_queue_position_is_written_to_the_session_snapshot(client):
+    set_status(client, ALICE, "unavailable")
+    set_status(client, BOB, "unavailable")
+    escalate(client, "c1")
+    wait_for(lambda: "c1" in entries(client))
+    escalate(client, "c2")
+    wait_for(lambda: client.portal.call(client.store.get, "acme", "c2").queue_position == 2)
+    state = client.portal.call(client.store.get, "acme", "c1")
+    assert (state.queue_state, state.queue_position) == ("waiting", 1)
+    set_status(client, ALICE, "available")
+    wait_for(lambda: client.portal.call(client.store.get, "acme", "c1").queue_state == "offered")
+    assert client.portal.call(client.store.get, "acme", "c2").queue_position == 1

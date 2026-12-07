@@ -6,7 +6,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from engagehub_common.auth import ROLE_ADMIN, Principal
-from engagehub_common.events import EventEnvelope, EventType, derive_event_id, sender, utcnow
+from engagehub_common.events import EventEnvelope, EventType, derive_event_id, new_id, sender, utcnow
 from engagehub_common.handoff import build_handoff
 from engagehub_common.messaging.bus import Record
 from engagehub_common.metrics import HUMAN_QUEUE_DEPTH, QUEUE_DEPTH
@@ -33,6 +33,8 @@ from app.models import (
     QUEUE_RELEASED,
     QUEUE_RESOLVED,
     QUEUE_WAITING,
+    STATUS_AVAILABLE,
+    STATUS_BUSY,
     STATUS_OFFLINE,
     HumanAgent,
     QueueEntry,
@@ -177,8 +179,10 @@ class QueueService:
         for entry in rows.all():
             if _aware(entry.offered_at) and _aware(entry.offered_at) < cutoff:
                 # Do not re-offer straight back to the agent who ignored it.
-                entry.rejected_by = [*(entry.rejected_by or []), entry.offered_to]
+                agent_id = entry.offered_to
+                entry.rejected_by = [*(entry.rejected_by or []), agent_id]
                 entry.status, entry.offered_to, entry.offered_at = QUEUE_WAITING, None, None
+                await self._requeued(entry, agent_id, "offer_timeout")
 
     async def _raise_expired_waits(self, session, tenant_id: str) -> None:
         """A conversation that waits past the limit moves ahead of newer ones, once."""
@@ -206,6 +210,14 @@ class QueueService:
                 continue
             entry.status, entry.offered_to, entry.offered_at = QUEUE_OFFERED, agent.id, utcnow()
             workload[agent.id] = workload.get(agent.id, 0) + 1
+            offer = len(entry.rejected_by or []) + entry.assignment_count
+            await self.rt.producer.publish(
+                AGENT_EVENTS,
+                self._event(
+                    entry, EventType.HUMAN_AGENT_ASSIGNED, f"{entry.id}:offer:{agent.id}:{offer}", "",
+                    {"agent_id": agent.id, "agent_name": agent.name, "awaiting_acceptance": True},
+                ),
+            )  # fmt: skip
         depth = sum(1 for e in waiting if e.status == QUEUE_WAITING)
         HUMAN_QUEUE_DEPTH.labels(tenant_id).set(depth)
         QUEUE_DEPTH.labels("human_agents", tenant_id).set(depth)
@@ -246,8 +258,11 @@ class QueueService:
         async with self.db.session() as session:
             await self.db.lock_tenant(session, "queue", principal.tenant_id)
             agent = await session.get(HumanAgent, principal.subject)
-            agent.status = status
-            await session.flush()
+            if status == STATUS_AVAILABLE and agent.enabled is False:
+                raise HTTPException(409, "your account is disabled by a supervisor")
+            if status == STATUS_AVAILABLE and await self._active_count(session, agent.id):
+                raise HTTPException(409, "resolve or transfer your current conversation before becoming available")
+            await self._change_status(session, agent, status, by=principal.subject)
             if status == STATUS_OFFLINE:
                 await self._return_offers(session, agent)
             await self._dispatch(session, principal.tenant_id)
@@ -266,21 +281,92 @@ class QueueService:
             entry.status, entry.offered_to, entry.offered_at = QUEUE_WAITING, None, None
 
     async def list_agents(self, tenant_id: str) -> list[dict]:
+        """Every agent of the tenant with what the supervisor needs to see about each one."""
         async with self.db.session() as session:
             agents = await self._agents(session, tenant_id)
             workload = await self._workload(session, tenant_id)
-        return [
-            {
-                "id": a.id,
-                "name": a.name,
-                "status": a.status,
-                "languages": a.languages,
-                "skills": a.skills,
-                "max_concurrent": a.max_concurrent,
-                "active_conversations": workload.get(a.id, 0),
-            }
-            for a in agents
-        ]
+            entries = list(
+                (
+                    await session.scalars(
+                        select(QueueEntry)
+                        .where(QueueEntry.tenant_id == tenant_id)
+                        .order_by(QueueEntry.enqueued_at.desc())
+                        .limit(2000)
+                    )
+                ).all()
+            )
+        now = utcnow()
+        out = []
+        for a in sorted(agents, key=lambda agent: agent.name):
+            mine = [e for e in entries if e.assigned_to == a.id]
+            current = next((e for e in mine if e.status in (QUEUE_ASSIGNED, QUEUE_ESCALATED)), None)
+            offer = next((e for e in entries if e.status == QUEUE_OFFERED and e.offered_to == a.id), None)
+            seen = _aware(a.last_active_at)
+            out.append(
+                {
+                    "id": a.id,
+                    "name": a.name,
+                    "email": a.email or "",
+                    "status": a.status,
+                    "enabled": a.enabled is not False,
+                    "online": seen is not None and (now - seen).total_seconds() <= ONLINE_SECONDS,
+                    "last_active_at": seen.isoformat() if seen else None,
+                    "languages": a.languages,
+                    "skills": a.skills,
+                    "max_concurrent": 1,
+                    "active_conversations": workload.get(a.id, 0) - (1 if offer else 0),
+                    "current_conversation": _brief(current),
+                    "pending_offer": _brief(offer),
+                    "handled_count": sum(1 for e in mine if e.status == QUEUE_RESOLVED),
+                    "accepted_count": sum(1 for e in mine if e.assigned_at is not None),
+                    "rejected_count": sum(1 for e in entries if a.id in (e.rejected_by or [])),
+                }
+            )
+        return out
+
+    async def create_agent(self, principal: Principal, fields: dict) -> dict:
+        async with self.db.session() as session:
+            if await session.get(HumanAgent, fields["id"]) is not None:
+                raise HTTPException(409, "an agent with this ID already exists")
+            session.add(
+                HumanAgent(
+                    id=fields["id"],
+                    tenant_id=principal.tenant_id,
+                    name=fields["name"],
+                    email=fields.get("email", ""),
+                    status=STATUS_OFFLINE,
+                    languages=fields.get("languages") or ["en"],
+                    skills=fields.get("skills") or [],
+                    max_concurrent=1,
+                    enabled=True,
+                )
+            )
+        await self.rt.publish_audit(principal, "agent.created", resource=fields["id"])
+        return next(a for a in await self.list_agents(principal.tenant_id) if a["id"] == fields["id"])
+
+    async def update_agent(self, principal: Principal, agent_id: str, fields: dict) -> dict:
+        """Profile edits and enable/disable. Availability is not changed here: an agent who is
+        chatting stays busy until they resolve or transfer the conversation."""
+        async with self.db.session() as session:
+            await self.db.lock_tenant(session, "queue", principal.tenant_id)
+            agent = await session.get(HumanAgent, agent_id)
+            if agent is None or agent.tenant_id != principal.tenant_id:
+                raise HTTPException(404, "agent not found")
+            if fields.get("enabled") is False and agent.enabled is not False:
+                if await self._active_count(session, agent.id):
+                    raise HTTPException(409, f"{agent.name} is in a conversation: reassign it before disabling")
+                agent.enabled = False
+                await self._return_offers(session, agent)
+                await self._change_status(session, agent, STATUS_OFFLINE, by=f"supervisor:{principal.subject}")
+            elif fields.get("enabled") is True:
+                agent.enabled = True
+            for name in ("name", "email", "languages", "skills"):
+                if name in fields:
+                    setattr(agent, name, fields[name])
+            await session.flush()
+            await self._dispatch(session, principal.tenant_id)
+        await self.rt.publish_audit(principal, "agent.updated", resource=agent_id, fields=sorted(fields))
+        return next(a for a in await self.list_agents(principal.tenant_id) if a["id"] == agent_id)
 
     async def view_queue(self, principal: Principal) -> dict:
         tenant_id = principal.tenant_id
@@ -335,16 +421,16 @@ class QueueService:
             agent = await session.get(HumanAgent, principal.subject)
             if agent is None or agent.tenant_id != tenant_id:
                 raise HTTPException(403, "agent profile not found")
-            workload = await self._workload(session, tenant_id)
-            own_offer = 1 if entry.offered_to == agent.id else 0
-            if workload.get(agent.id, 0) - own_offer >= agent.max_concurrent:
-                raise HTTPException(409, "agent is at capacity")
+            if await self._active_count(session, agent.id):
+                raise HTTPException(409, "agent is at capacity: finish the current conversation first")
             now = utcnow()
             entry.status, entry.assigned_to, entry.assigned_at = QUEUE_ASSIGNED, agent.id, now
             entry.offered_to, entry.offered_at = None, None
             entry.assignment_count += 1
             agent.last_assigned_at = now
             await self._on_assigned(entry, agent, correlation_id)
+            # Accepting makes the agent busy: no further offers until this conversation ends.
+            await self._change_status(session, agent, STATUS_BUSY, by="system:accept")
             result = _entry_dict(entry)
         await self.rt.publish_audit(
             principal, "conversation.accepted", resource=conversation_id, conversation_id=conversation_id
@@ -413,7 +499,7 @@ class QueueService:
             conversation_id=entry.conversation_id,
             tenant_id=entry.tenant_id,
             customer_id=entry.customer_id,
-            correlation_id=correlation_id,
+            correlation_id=correlation_id or new_id(),
             producer_service=self.settings.service_name,
             payload={**payload, "idempotency_key": key},
         )
@@ -437,6 +523,7 @@ class QueueService:
                     {"agent_id": principal.subject, "reason": "rejected"},
                 ),
             )
+            await self._requeued(entry, principal.subject, "rejected")
             await session.flush()
             await self._dispatch(session, principal.tenant_id)
             result = _entry_dict(entry)
@@ -466,7 +553,11 @@ class QueueService:
                 target = await session.get(HumanAgent, target_agent_id)
                 if target is None or target.tenant_id != tenant_id or target.id == principal.subject:
                     raise HTTPException(404, "target agent not found")
+                await self._require_free(session, target)
                 await self._transfer_to_human(entry, target, key, correlation_id)
+            await session.flush()
+            await self._release_agent(session, principal.subject)
+            await self._dispatch(session, tenant_id)
             result = _entry_dict(entry)
         await self.rt.publish_audit(
             principal,
@@ -561,6 +652,7 @@ class QueueService:
                 correlation_id=correlation_id,
             )
             await session.flush()
+            await self._release_agent(session, principal.subject)
             await self._dispatch(session, principal.tenant_id)
             result = _entry_dict(entry)
         await self.rt.publish_audit(
@@ -614,11 +706,8 @@ class QueueService:
             target = await session.get(HumanAgent, target_agent_id)
             if target is None or target.tenant_id != tenant_id or target.id == entry.assigned_to:
                 raise HTTPException(404, "target agent not found")
-            if target.status == STATUS_OFFLINE:
-                raise HTTPException(409, "target agent is offline")
-            workload = await self._workload(session, tenant_id)
-            if workload.get(target.id, 0) >= target.max_concurrent:
-                raise HTTPException(409, "target agent is at capacity")
+            await self._require_free(session, target)
+            previous_owner = entry.assigned_to
             entry.assignment_count += 1
             entry.status = QUEUE_ASSIGNED
             entry.assigned_to = target.id
@@ -639,6 +728,11 @@ class QueueService:
                 self._event(entry, EventType.CONVERSATION_TRANSFERRED, key, correlation_id, body),
             )
             await self._system_message(entry, f"{target.name} now owns this conversation.", key, correlation_id)
+            await self._change_status(session, target, STATUS_BUSY, by="system:reassign")
+            await session.flush()
+            if previous_owner:
+                await self._release_agent(session, previous_owner)
+            await self._dispatch(session, tenant_id)
             result = _entry_dict(entry)
         await self.rt.publish_audit(
             principal,
@@ -648,6 +742,149 @@ class QueueService:
             target=target_agent_id,
         )
         return result
+
+    # Agent status follows the work (one conversation at a time)
+    async def _active_count(self, session, agent_id: str) -> int:
+        return int(
+            await session.scalar(
+                select(func.count()).where(
+                    QueueEntry.assigned_to == agent_id,
+                    QueueEntry.status.in_((QUEUE_ASSIGNED, QUEUE_ESCALATED)),
+                )
+            )
+            or 0
+        )
+
+    async def _require_free(self, session, target: HumanAgent) -> None:
+        """A conversation only moves to an agent who is enabled, available and not chatting."""
+        if target.enabled is False:
+            raise HTTPException(409, f"{target.name} is disabled")
+        if target.status != STATUS_AVAILABLE:
+            label = "unavailable" if target.status == STATUS_OFFLINE else target.status
+            raise HTTPException(409, f"{target.name} is {label}")
+        workload = await self._workload(session, target.tenant_id)
+        if workload.get(target.id, 0):
+            raise HTTPException(409, f"{target.name} is at capacity")
+
+    async def _release_agent(self, session, agent_id: str) -> None:
+        """After a resolve or transfer: a busy agent with nothing left becomes available again."""
+        agent = await session.get(HumanAgent, agent_id)
+        if agent is None or agent.status != STATUS_BUSY:
+            return
+        if await self._active_count(session, agent_id) == 0:
+            await self._change_status(session, agent, STATUS_AVAILABLE, by="system:released")
+
+    async def _change_status(self, session, agent: HumanAgent, status: str, *, by: str) -> None:
+        previous = agent.status
+        agent.status = status
+        agent.last_active_at = utcnow()
+        await session.flush()
+        if previous == status:
+            return
+        stamp = utcnow().isoformat()
+        await self.rt.producer.publish(
+            AGENT_EVENTS,
+            EventEnvelope(
+                event_id=derive_event_id(f"{agent.id}:{status}:{stamp}", "status"),
+                event_type=EventType.HUMAN_AGENT_STATUS_CHANGED,
+                tenant_id=agent.tenant_id,
+                producer_service=self.settings.service_name,
+                payload={
+                    "agent_id": agent.id,
+                    "agent_name": agent.name,
+                    "previous_status": previous,
+                    "status": status,
+                    "changed_by": by,
+                    "idempotency_key": f"status:{agent.id}:{stamp}",
+                },
+            ),
+        )
+
+    async def _requeued(self, entry: QueueEntry, agent_id: str | None, reason: str) -> None:
+        count = len(entry.rejected_by or [])
+        await self.rt.producer.publish(
+            AGENT_EVENTS,
+            self._event(
+                entry, EventType.CONVERSATION_REQUEUED, f"{entry.id}:requeue:{count}", "",
+                {"agent_id": agent_id, "reason": reason},
+            ),
+        )  # fmt: skip
+
+    async def touch(self, principal: Principal) -> None:
+        """Record that the agent's dashboard is open (at most every 10 seconds)."""
+        async with self.db.session() as session:
+            agent = await session.get(HumanAgent, principal.subject)
+            if agent is None:
+                return
+            seen = _aware(agent.last_active_at)
+            if seen is None or (utcnow() - seen).total_seconds() > 10:
+                agent.last_active_at = utcnow()
+
+    # Supervisor
+    async def overview(self, tenant_id: str) -> dict:
+        """Every open queue entry of the tenant, with the agents' names: the supervisor's view."""
+        async with self.db.session() as session:
+            await self.db.lock_tenant(session, "queue", tenant_id)
+            await self._dispatch(session, tenant_id)
+            await session.flush()
+            names = {a.id: a.name for a in await self._agents(session, tenant_id)}
+            rows = await session.scalars(
+                select(QueueEntry)
+                .where(QueueEntry.tenant_id == tenant_id, QueueEntry.status.in_(OPEN_STATES))
+                .order_by(QueueEntry.priority.desc(), QueueEntry.enqueued_at)
+            )
+            entries = []
+            for e in rows.all():
+                entry = _entry_dict(e)
+                entry["offered_to_name"] = names.get(e.offered_to or "", "")
+                entry["assigned_to_name"] = names.get(e.assigned_to or "", "")
+                entries.append(entry)
+        return {"entries": entries}
+
+    async def supervisor_transfer(
+        self, principal: Principal, conversation_id: str, note: str, correlation_id: str
+    ) -> dict:
+        """A supervisor moves a conversation from the virtual agents to the human queue.
+
+        The request goes through the same path as an automatic escalation: an
+        ESCALATION_REQUESTED event that the Supervisor virtual agent turns into the customer's
+        transfer message and a HANDOFF_REQUESTED for the queue. So the customer, the queue and
+        the analytics see one kind of transfer, whoever started it."""
+        state = await self.store.get(principal.tenant_id, conversation_id)
+        if state is None:
+            raise HTTPException(404, "conversation not found")
+        if state.workflow_state != WORKFLOW_VIRTUAL:
+            raise HTTPException(409, f"the conversation is not with a virtual agent ({state.workflow_state})")
+        intent = state.last_intent or "unknown"
+        event = EventEnvelope(
+            event_id=derive_event_id(f"{conversation_id}:{state.seq}", "supervisor-transfer"),
+            event_type=EventType.ESCALATION_REQUESTED,
+            conversation_id=conversation_id,
+            tenant_id=principal.tenant_id,
+            customer_id=state.customer_id,
+            correlation_id=correlation_id or new_id(),
+            producer_service=self.settings.service_name,
+            payload={
+                "reason": "supervisor_decision",
+                "agent": "supervisor",
+                "intent": intent,
+                "priority": 2,
+                "sentiment": 0.0,
+                "language": state.language or "en",
+                "tier": state.customer_tier or "standard",
+                "summary": note,
+                "requested_by": principal.subject,
+            },
+        )
+        await self.rt.producer.publish(ESCALATIONS, event)
+        await self.rt.publish_audit(
+            principal,
+            "conversation.transfer_requested",
+            resource=conversation_id,
+            conversation_id=conversation_id,
+            reason="supervisor_decision",
+        )
+        return {"conversation_id": conversation_id, "status": "transfer_requested", "event_id": event.event_id}
 
 
 def _handoff_from_event(event: EventEnvelope) -> dict:
@@ -667,6 +904,15 @@ def _handoff_from_event(event: EventEnvelope) -> dict:
         actions_attempted=[str(payload.get("handler") or "supervisor")],
         timestamp=event.timestamp.isoformat(),
     )
+
+
+ONLINE_SECONDS = 90  # an agent whose dashboard polled within this window is online
+
+
+def _brief(e: QueueEntry | None) -> dict | None:
+    if e is None:
+        return None
+    return {"conversation_id": e.conversation_id, "customer_id": e.customer_id, "status": e.status, "reason": e.reason}
 
 
 def _entry_dict(e: QueueEntry) -> dict:

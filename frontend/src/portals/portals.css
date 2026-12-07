@@ -303,6 +303,8 @@
 /* Human-agent dashboard */
 .eh-agent { display: grid; grid-template-columns: minmax(280px, 340px) 1fr; gap: var(--eh-space-5); align-items: start; }
 .eh-agent__side { position: sticky; top: 88px; max-height: calc(100vh - 110px); overflow-y: auto; padding-right: 2px; }
+/* Cards must keep their full height. A squeezed card clips Accept, and the column then has nothing to scroll. */
+.eh-agent__side > .eh-card { flex-shrink: 0; }
 .eh-agent__status-buttons { display: flex; flex-wrap: wrap; gap: var(--eh-space-2); margin-bottom: var(--eh-space-2); }
 .eh-agent__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--eh-space-2); }
 .eh-agent__item { display: flex; flex-direction: column; gap: var(--eh-space-2); padding: var(--eh-space-3); border: 1px solid var(--eh-line); border-radius: var(--eh-radius-sm); background: var(--eh-white); }

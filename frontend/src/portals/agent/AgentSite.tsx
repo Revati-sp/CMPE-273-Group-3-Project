@@ -133,7 +133,6 @@ export function AgentSite() {
             <ul className="eh-agent__list">
               {offers.map((entry) => (
                 <li key={entry.conversation_id} className="eh-agent__item eh-agent__item--offer">
-                  <EntrySummary entry={entry} name={customerName(entry.customer_id)} />
                   <div className="eh-row">
                     <Button size="sm" variant="primary" loading={busy === `accept:${entry.conversation_id}`}
                       onClick={() => act(`accept:${entry.conversation_id}`, async () => { await staffApi.accept(token, entry.conversation_id); setSelected(entry.conversation_id); }, "Conversation accepted.")}>
@@ -144,6 +143,7 @@ export function AgentSite() {
                       Reject
                     </Button>
                   </div>
+                  <EntrySummary entry={entry} name={customerName(entry.customer_id)} />
                 </li>
               ))}
             </ul>

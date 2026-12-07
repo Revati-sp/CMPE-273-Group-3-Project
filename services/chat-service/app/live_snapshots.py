@@ -41,6 +41,14 @@ class LiveSessionSnapshot(BaseModel):
     last_acknowledged_sequence: int = Field(ge=0)
     last_acknowledged_message_id: str = ""
     last_delivered_sequence: int = Field(ge=0)
+    # Who is handling the conversation and where it is in the human queue (from the shared
+    # session state). Optional: older readers ignore them, older records read as empty.
+    workflow_state: str = ""
+    current_agent_type: str = ""
+    current_agent_id: str = ""
+    current_agent_name: str = ""
+    queue_state: str = ""
+    queue_position: int = Field(default=0, ge=0)
     producer_id: str = Field(min_length=1)
     correlation_id: str = Field(default_factory=new_id)
     timestamp: datetime
@@ -81,13 +89,17 @@ class LiveSessionSnapshot(BaseModel):
 
 
 class LiveSnapshotPublisher:
-    def __init__(self, producer: EventProducer, producer_id: str, live_sessions: LiveSessionStore) -> None:
+    def __init__(
+        self, producer: EventProducer, producer_id: str, live_sessions: LiveSessionStore, sessions=None
+    ) -> None:
         self.producer = producer
         self.producer_id = producer_id
         self.live_sessions = live_sessions
+        self.sessions = sessions  # engagehub_common SessionStore: agent and queue fields
 
     async def publish(self, state: LiveSessionState) -> bool:
         snapshot = LiveSessionSnapshot.from_state(state, self.producer_id)
+        snapshot = await self._with_routing(snapshot)
         try:
             attributes = {
                 "topic": LIVE_SESSION_STATE,
@@ -108,6 +120,29 @@ class LiveSnapshotPublisher:
             log.warning("live session snapshot not published", extra={"conversation_id": state.conversation_id})
             return False
         return True
+
+    async def _with_routing(self, snapshot: LiveSessionSnapshot) -> LiveSessionSnapshot:
+        """Add the current agent and queue position. Best effort: the snapshot is still
+        published (without them) if the session state cannot be read."""
+        if self.sessions is None:
+            return snapshot
+        try:
+            session = await self.sessions.get(snapshot.tenant_id, snapshot.conversation_id)
+        except Exception:
+            log.warning("snapshot without routing fields", extra={"conversation_id": snapshot.conversation_id})
+            return snapshot
+        if session is None:
+            return snapshot
+        return snapshot.model_copy(
+            update={
+                "workflow_state": session.workflow_state,
+                "current_agent_type": session.assigned_agent_type,
+                "current_agent_id": session.assigned_agent_id,
+                "current_agent_name": session.assigned_agent_name,
+                "queue_state": session.queue_state,
+                "queue_position": max(0, session.queue_position),
+            }
+        )
 
     async def publish_current(self, tenant_id: str, conversation_id: str) -> bool:
         """Best effort: Redis holds the live copy, and the next change publishes again."""

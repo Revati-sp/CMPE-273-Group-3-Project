@@ -208,7 +208,7 @@ def setup_kafka_replay(app: FastAPI, rt: Runtime) -> None:
     core: ChatCore = app.state.core
     store = ConversationEventStore(rt.db)
     snapshots = LiveSnapshotTable()
-    app.state.live_snapshots = LiveSnapshotPublisher(rt.producer, core.pod, app.state.live_sessions)
+    app.state.live_snapshots = LiveSnapshotPublisher(rt.producer, core.pod, app.state.live_sessions, core.store)
     app.state.kafka_replay = KafkaReplay(store, app.state.live_sessions, snapshots)
     core.replay_store = store
     # One group across all pods: each record is stored once. Offsets are committed only after

@@ -130,10 +130,11 @@ export function HumanAgentPage() {
 | `/analytics` | Analytics dashboard ([frontend-architecture-analytics.md](frontend-architecture-analytics.md)) | Available |
 | `/demo` | Demo control center ([frontend-architecture-analytics.md](frontend-architecture-analytics.md)) | Available |
 | `/classic/support`, `/classic/replay-demo`, `/classic/agent`, `/classic/admin` | The screens from before the shell, unchanged | Real backend only |
-| `/` | Redirects to `/overview` | |
+| `/` | Chooses a site: the customer, human-agent and supervisor sites ([support-portals.md](support-portals.md)) | |
+| `/customer`, `/human-agent/login`, `/human-agent/dashboard`, `/supervisor/…` | The three role-based sites, each with its own sign-in and session ([support-portals.md](support-portals.md)) | Real backend (customer chat also has demo mode) |
 | anything else | Not found | |
 
-Signed-out visitors see the sign-in screen at any path.
+Signed-out visitors of the platform console see its sign-in screen at any console path. Each role-based site has its own sign-in page.
 
 ### Adding a page
 

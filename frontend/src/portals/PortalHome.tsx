@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { Logo } from "../components/layout/Logo";
 import { Icon } from "../components/icons/Icon";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { ThemeToggle } from "../theme/ThemeToggle";
 import { PORTAL_LIST } from "./portals";
 import "./portals.css";
 
@@ -46,7 +47,10 @@ export function PortalHome() {
     <div className="eh-portal-home">
       <header className="eh-product__bar">
         <Logo tagline tone="dark" />
-        <Link to="/customer" className="eh-btn eh-btn--primary">Open the customer desk</Link>
+        <div className="eh-product__tools">
+          <ThemeToggle />
+          <Link to="/customer" className="eh-btn eh-btn--primary">Open the customer desk</Link>
+        </div>
       </header>
       <main>
         <section className="eh-product__hero">

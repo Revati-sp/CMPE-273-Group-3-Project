@@ -9,6 +9,7 @@ import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { SelectField, TextField } from "../components/ui/Field";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { ThemeToggle } from "../theme/ThemeToggle";
 import { MOCK_PASSWORD, PORTAL_LIST, type Portal } from "./portals";
 
 /** Which site an account belongs to, for the "wrong site" message. */
@@ -75,6 +76,7 @@ export function PortalLogin({ portal, onLogin, onDemo, returnTo }: { portal: Por
       </section>
       <section className="eh-portal-login__panel">
         <div className="eh-portal-login__form eh-stack">
+          <div className="eh-theme-row"><ThemeToggle /></div>
           {backendDown && (
             <Alert tone="warning" title="The EngageHub backend is not reachable">
               Start it with <code>docker compose up --build -d</code>.{onDemo && " You can also try the chat in demo mode with simulated replies."}

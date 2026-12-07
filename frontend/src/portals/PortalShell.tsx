@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 import { Icon } from "../components/icons/Icon";
 import { StatusBadge } from "../components/status/StatusBadge";
 import { Button } from "../components/ui/Button";
+import { ThemeToggle } from "../theme/ThemeToggle";
 import type { Portal } from "./portals";
 
 const ROLE_LABEL: Record<string, string> = { customer: "Customer", agent: "Human agent", admin: "Supervisor" };
@@ -39,6 +40,7 @@ export function PortalShell({ portal, children }: { portal: Portal; children: Re
               <span className="eh-portal__who-role">{ROLE_LABEL[user.role] ?? user.role} · {tenant?.name ?? user.tenant_id}</span>
             </span>
           )}
+          <ThemeToggle />
           <Button size="sm" variant="ghost" icon="logout" onClick={logout}>Sign out</Button>
         </div>
       </header>

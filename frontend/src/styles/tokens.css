@@ -18,9 +18,12 @@
   --eh-line: #e6e2d6;
 
   /* Text */
-  --eh-navy: #12343b; /* dark navy: headings and body text */
+  --eh-navy: #12343b; /* brand navy: sidebar and accents. Not the body text colour. */
+  --eh-text: #12343b; /* headings and body text; flips with the theme */
+  --eh-on-accent: #ffffff;
   --eh-slate: #64748b; /* secondary text */
   --eh-slate-light: #94a3b8;
+  --eh-bar: rgba(255, 254, 250, 0.92);
 
   /* Feedback (all pass WCAG AA on their background) */
   --eh-success: #047857;
@@ -68,4 +71,32 @@
   --eh-sidebar-width: 248px;
   --eh-topbar-height: 64px;
   --eh-focus-ring: 0 0 0 3px rgba(20, 184, 166, 0.45);
+}
+
+html[data-theme="dark"] {
+  --eh-cream: #121816;
+  --eh-white: #1c2623;
+  --eh-sand: #24312d;
+  --eh-line: #31403c;
+  --eh-text: #f4f1ea;
+  --eh-slate: #c8c3b6;
+  --eh-slate-light: #9aa59f;
+  --eh-teal-50: #0f2e2b;
+  --eh-teal-100: #134e4a;
+  --eh-success: #6ee7b7;
+  --eh-success-bg: #064e3b;
+  --eh-warning: #fcd34d;
+  --eh-warning-bg: #451a03;
+  --eh-danger: #fca5a5;
+  --eh-danger-bg: #450a0a;
+  --eh-info: #5eead4;
+  --eh-info-bg: #134e4a;
+  --eh-neutral: #e2e8f0;
+  --eh-neutral-bg: #1e293b;
+  --eh-demo: #fdba74;
+  --eh-demo-bg: #431407;
+  --eh-bar: rgba(18, 24, 22, 0.92);
+  --eh-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --eh-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 8px 20px rgba(0, 0, 0, 0.35);
+  --eh-shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.45);
 }

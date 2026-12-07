@@ -28,7 +28,7 @@
   margin: 0;
   font-size: var(--eh-text-xl);
   font-weight: 700;
-  color: var(--eh-navy);
+  color: var(--eh-text);
 }
 
 .eh-metric__label {
@@ -149,7 +149,7 @@
 
 .eh-chart__value {
   font-variant-numeric: tabular-nums;
-  color: var(--eh-navy);
+  color: var(--eh-text);
 }
 
 .eh-timeline {

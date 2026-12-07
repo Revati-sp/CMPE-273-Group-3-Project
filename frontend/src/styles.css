@@ -1,6 +1,6 @@
 :root {
   color-scheme: light;
-  --bg: #f5f5f3;
+  --bg: #fffdf7;
   --surface: #fcfcfb;
   --ink: #1b1b1a;
   --muted: #5f5e5a;
@@ -16,28 +16,29 @@
   --bad: #a4262c;
   --bad-bg: #fbe6e6;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #121211;
-    --surface: #1a1a19;
-    --ink: #f0efec;
-    --muted: #b1b0a6;
-    --line: #34332f;
-    --accent: #5b93dd;
-    --accent-ink: #0d1520;
-    --theirs: #2a2a27;
-    --series-1: #3987e5;
-    --good: #6fd19f;
-    --good-bg: #17301f;
-    --warn: #e7c06b;
-    --warn-bg: #362a0e;
-    --bad: #f08a8d;
-    --bad-bg: #3a1a1b;
-  }
+/* Dark theme is chosen with the switch, not the operating system. An automatic dark
+   palette only changed the page behind the app, which left dark text on a black band. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #121816;
+  --surface: #1c2623;
+  --ink: #f4f1ea;
+  --muted: #c8c3b6;
+  --line: #31403c;
+  --accent: #5eead4;
+  --accent-ink: #042f2e;
+  --theirs: #24312d;
+  --series-1: #5eead4;
+  --good: #6ee7b7;
+  --good-bg: #064e3b;
+  --warn: #fcd34d;
+  --warn-bg: #451a03;
+  --bad: #fca5a5;
+  --bad-bg: #450a0a;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+html { background: var(--bg); }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 #root { display: flex; flex-direction: column; }
 h1 { margin: 0; font-size: 28px; }

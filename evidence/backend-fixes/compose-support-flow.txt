@@ -1,0 +1,95 @@
+# python scripts/demo_support_flow.py   (Docker Compose stack through the gateway)
+# 2026-12-07T01:05:40Z, branch revati/backend-fixes
+
+    ok  signed in as alice@acme.example
+    ok  signed in as bob@acme.example
+    ok  signed in as supervisor@acme.example
+    ok  signed in as customer1@acme.example
+    ok  signed in as customer2@acme.example
+    ok  signed in as dana@acme.example
+
+[1] Alice, then Bob, sign in and set themselves Available
+    ok  Alice is Available
+    ok  Bob is Available
+    ok  GET /api/supervisor/queue
+    ok  the human queue is empty
+
+[2] Customer One asks something no virtual agent supports
+    ok  conversation 8a28414a-f918-4654-9e02-4a80455035c8
+    ok  Supervisor: 'That’s outside what our virtual assistants can help with. I’m transferring your conversation to a human support agent.'
+    ok  GET /api/supervisor/queue
+    ok  GET /api/supervisor/queue
+    ok  escalation reason unsupported_request
+
+[3] It is offered to Alice, who came online first; she accepts and becomes Busy
+    ok  offered to Alice Morgan
+    ok  Alice accepted
+    ok  GET /api/supervisor/human-agents
+    ok  Alice is Busy
+
+[4] Customer One and Alice chat live
+    ok  Alice's message committed as 6
+    ok  Customer One received it (sequence 6)
+    ok  Alice received it (sequence 7)
+
+[5] Customer Two asks for a human: Bob gets it
+    ok  conversation 0dd407bc-c8b2-4911-84f5-42e7eb1c8c71
+    ok  Supervisor: 'Of course. I’m transferring your conversation to a human support agent.'
+    ok  GET /api/supervisor/queue
+    ok  GET /api/supervisor/queue
+    ok  offered to Bob Reyes
+    ok  Bob accepted
+    ok  GET /api/supervisor/human-agents
+    ok  Bob is Busy
+
+[6] Both agents are Busy: Dana's conversation waits in the queue
+    ok  conversation 65aa7b07-e2e6-44c2-beae-12e9bb70043e
+    ok  Supervisor: 'That’s outside what our virtual assistants can help with. I’m transferring your conversation to a human support agent.'
+    ok  GET /api/supervisor/queue
+    ok  GET /api/supervisor/queue
+    ok  Dana is first in the queue
+    ok  Dana is told: "You're number 1 in line. Estimated wait: about 4 minute(s)."
+
+[7] Alice resolves: she becomes Available and Dana is offered to her
+    ok  Alice resolved Customer One's conversation
+    ok  GET /api/supervisor/queue
+    ok  Dana's conversation offered to Alice Morgan
+    ok  GET /api/supervisor/human-agents
+    ok  Alice is Available (with a new offer to accept)
+
+[8] The supervisor's summary
+    ok  GET /api/supervisor/metrics
+{
+  "human_agents": {
+    "counts": {
+      "available": 1,
+      "busy": 1,
+      "unavailable": 0,
+      "offline": 0
+    },
+    "all_busy": false,
+    "none_available": false
+  },
+  "queue": {
+    "waiting": 0,
+    "offered": 1,
+    "assigned": 1,
+    "empty": true,
+    "longest_wait_seconds": 0,
+    "waiting_too_long": 0
+  },
+  "virtual_agents": {
+    "available": true,
+    "online": 8,
+    "total": 8,
+    "failing": [],
+    "active_conversations": 0,
+    "replies": 2,
+    "failed_messages": 0,
+    "escalations": 22
+  }
+}
+
+All steps passed.
+
+# exit code: 0

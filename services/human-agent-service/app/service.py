@@ -24,7 +24,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.assignment import estimate_wait_seconds, pick_agent
+from app.assignment import capacity_of, estimate_wait_seconds, pick_agent
 from app.handoff_forwarding import build_forwarder
 from app.models import (
     OPEN_STATES,
@@ -188,7 +188,8 @@ class QueueService:
         ids = [e.id for e in waiting]
         position = ids.index(entry_id) + 1 if entry_id in ids else 1
         agents = await self._agents(session, tenant_id)
-        return position, estimate_wait_seconds(position, agents, self.settings.average_handle_seconds)
+        workload = await self._workload(session, tenant_id)
+        return position, estimate_wait_seconds(position, agents, self.settings.average_handle_seconds, workload)
 
     async def _expire_offers(self, session, tenant_id: str) -> None:
         cutoff = utcnow() - timedelta(seconds=self.settings.offer_timeout_seconds)
@@ -213,7 +214,7 @@ class QueueService:
         workload = await self._workload(session, tenant_id)
         presence = await self._presence(tenant_id, agents)
         for entry in waiting:
-            agent = pick_agent(entry, agents, workload, presence)
+            agent = pick_agent(entry, agents, workload, presence, self.settings.human_agent_assignment_strategy)
             if agent is None:
                 continue
             entry.status, entry.offered_to, entry.offered_at = QUEUE_OFFERED, agent.id, utcnow()
@@ -317,8 +318,8 @@ class QueueService:
             agent = await session.get(HumanAgent, principal.subject)
             if status == STATUS_AVAILABLE and agent.enabled is False:
                 raise HTTPException(409, "your account is disabled by a supervisor")
-            if status == STATUS_AVAILABLE and await self._active_count(session, agent.id):
-                raise HTTPException(409, "resolve or transfer your current conversation before becoming available")
+            if status == STATUS_AVAILABLE and await self._active_count(session, agent.id) >= capacity_of(agent):
+                raise HTTPException(409, "resolve or transfer a conversation before becoming available")
             await self._change_status(session, agent, status, by=principal.subject)
             if status != STATUS_AVAILABLE:
                 await self._return_offers(session, agent)
@@ -392,7 +393,7 @@ class QueueService:
                     "updated_at": _aware(a.updated_at).isoformat() if a.updated_at else None,
                     "languages": a.languages,
                     "skills": a.skills,
-                    "max_concurrent": 1,
+                    "max_concurrent": capacity_of(a),
                     "active_conversations": workload.get(a.id, 0) - (1 if offer else 0),
                     "current_conversation": _brief(current),
                     "pending_offer": _brief(offer),
@@ -422,7 +423,7 @@ class QueueService:
                     status=STATUS_UNAVAILABLE,
                     languages=fields.get("languages") or ["en"],
                     skills=fields.get("skills") or [],
-                    max_concurrent=1,
+                    max_concurrent=int(fields.get("max_concurrent") or 3),
                     enabled=True,
                     assignment_order=fields.get("assignment_order")
                     or await self._next_order(session, principal.tenant_id),
@@ -447,6 +448,11 @@ class QueueService:
                 await self._change_status(session, agent, STATUS_UNAVAILABLE, by=f"supervisor:{principal.subject}")
             elif fields.get("enabled") is True:
                 agent.enabled = True
+            if "max_concurrent" in fields:
+                new_limit = int(fields["max_concurrent"])
+                if (await self._workload(session, agent.tenant_id)).get(agent.id, 0) > new_limit:
+                    raise HTTPException(409, "capacity is below the conversations this agent already has")
+                agent.max_concurrent = new_limit
             for name in ("name", "email", "languages", "skills"):
                 if name in fields:
                     setattr(agent, name, fields[name])
@@ -463,6 +469,7 @@ class QueueService:
             await session.flush()
             waiting = await self._waiting(session, tenant_id)
             agents = await self._agents(session, tenant_id)
+            workload = await self._workload(session, tenant_id)
             mine = await session.scalars(
                 select(QueueEntry)
                 .where(
@@ -485,7 +492,7 @@ class QueueService:
                         **_entry_dict(e),
                         "position": index + 1,
                         "estimated_wait_seconds": estimate_wait_seconds(
-                            index + 1, agents, self.settings.average_handle_seconds
+                            index + 1, agents, self.settings.average_handle_seconds, workload
                         ),
                     }
                     for index, e in enumerate(waiting)
@@ -510,8 +517,8 @@ class QueueService:
             agent = await session.get(HumanAgent, principal.subject)
             if agent is None or agent.tenant_id != tenant_id:
                 raise HTTPException(403, "agent profile not found")
-            if await self._active_count(session, agent.id):
-                raise HTTPException(409, "agent is at capacity: finish the current conversation first")
+            if await self._active_count(session, agent.id) >= capacity_of(agent):
+                raise HTTPException(409, "agent is at capacity: finish a conversation first")
             now = utcnow()
             entry.status, entry.assigned_to, entry.assigned_at = QUEUE_ASSIGNED, agent.id, now
             entry.offered_to, entry.offered_at = None, None
@@ -520,10 +527,12 @@ class QueueService:
             agent.active_conversation_id = entry.conversation_id
             self._history(session, entry, "accepted", agent.id, principal.subject)
             await self._on_assigned(entry, agent, correlation_id)
-            # Accepting makes the agent busy: no further offers until this conversation ends.
-            await self._change_status(
-                session, agent, STATUS_BUSY, by="system:accept", entry=entry, correlation_id=correlation_id
-            )
+            await session.flush()
+            # Busy only when this conversation fills the agent's capacity. A free slot stays Available.
+            if await self._active_count(session, agent.id) >= capacity_of(agent):
+                await self._change_status(
+                    session, agent, STATUS_BUSY, by="system:accept", entry=entry, correlation_id=correlation_id
+                )
             result = _entry_dict(entry)
         await self.rt.publish_audit(
             principal, "conversation.accepted", resource=conversation_id, conversation_id=conversation_id
@@ -859,7 +868,6 @@ class QueueService:
         )
         return result
 
-    # Agent status follows the work (one conversation at a time)
     async def _active_count(self, session, agent_id: str) -> int:
         return int(
             await session.scalar(
@@ -872,25 +880,26 @@ class QueueService:
         )
 
     async def _require_free(self, session, target: HumanAgent) -> None:
-        """A conversation only moves to an agent who is enabled, available and not chatting."""
+        """A conversation only moves to an agent who is enabled, available, and under capacity."""
         if target.enabled is False:
             raise HTTPException(409, f"{target.name} is disabled")
         if target.status != STATUS_AVAILABLE:
             label = "unavailable" if target.status == STATUS_OFFLINE else target.status
             raise HTTPException(409, f"{target.name} is {label}")
         workload = await self._workload(session, target.tenant_id)
-        if workload.get(target.id, 0):
+        if workload.get(target.id, 0) >= capacity_of(target):
             raise HTTPException(409, f"{target.name} is at capacity")
 
     async def _release_agent(self, session, agent_id: str) -> None:
-        """After a resolve or transfer: a busy agent with nothing left becomes available again."""
+        """A busy agent becomes available again once they are under max_concurrent."""
         agent = await session.get(HumanAgent, agent_id)
         if agent is None:
             return
-        if await self._active_count(session, agent_id) == 0:
+        remaining = await self._active_count(session, agent_id)
+        if remaining == 0:
             agent.active_conversation_id = None
-            if agent.status == STATUS_BUSY:
-                await self._change_status(session, agent, STATUS_AVAILABLE, by="system:released")
+        if agent.status == STATUS_BUSY and remaining < capacity_of(agent):
+            await self._change_status(session, agent, STATUS_AVAILABLE, by="system:released")
 
     async def _change_status(
         self,

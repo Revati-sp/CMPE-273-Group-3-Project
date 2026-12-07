@@ -25,10 +25,12 @@ agent_only = require_roles(ROLE_AGENT)
 staff = require_roles(ROLE_AGENT, ROLE_ADMIN)
 supervisor = require_roles(ROLE_ADMIN)  # supervisors sign in with admin accounts
 
-# (id, tenant, name, languages, skills, assignment order, email). Two human agents per tenant;
-# the assignment order breaks ties between agents who came online at the same time.
+# (id, tenant, name, languages, skills, assignment order, email, capacity).
+# Alice and Bob are classroom seed rows, not a limit on how many agents exist.
+# assignment_order 1 then 2 is what demo_fixed_order tries. Capacity 1 is this seed's
+# choice; POST /agents stores whatever max_concurrent the caller sends.
 DEMO_AGENTS = (
-    ("agent-acme-alice", "acme", "Alice Morgan", ["en"], ["products", "orders", "returns"], 1, "alice@acme.example"),
+    ("agent-acme-alice", "acme", "Alice Morgan", ["en"], ["products", "orders", "returns"], 1, "alice@acme.example", 1),
     (
         "agent-acme-bob",
         "acme",
@@ -37,6 +39,7 @@ DEMO_AGENTS = (
         ["billing", "technical", "complaints"],
         2,
         "bob@acme.example",
+        1,
     ),
     (
         "agent-globex-carol",
@@ -46,6 +49,7 @@ DEMO_AGENTS = (
         ["products", "technical", "orders"],
         1,
         "carol@globex.example",
+        1,
     ),
     (
         "agent-globex-dave",
@@ -55,6 +59,7 @@ DEMO_AGENTS = (
         ["billing", "returns", "complaints"],
         2,
         "dave@globex.example",
+        1,
     ),
 )
 
@@ -86,6 +91,7 @@ class AgentCreate(BaseModel):
     email: str = Field(default="", max_length=254)
     languages: list[str] = Field(default_factory=lambda: ["en"], max_length=10)
     skills: list[str] = Field(default_factory=list, max_length=20)
+    max_concurrent: int = Field(default=3, ge=1, le=20)
 
 
 class AgentUpdate(BaseModel):
@@ -94,6 +100,7 @@ class AgentUpdate(BaseModel):
     languages: list[str] | None = Field(default=None, max_length=10)
     skills: list[str] | None = Field(default=None, max_length=20)
     enabled: bool | None = None
+    max_concurrent: int | None = Field(default=None, ge=1, le=20)
 
 
 class SupervisorTransferRequest(BaseModel):
@@ -310,7 +317,7 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
 async def seed_agents(rt: Runtime) -> None:
     async with rt.db.session() as session:
-        for agent_id, tenant, name, languages, skills, order, email in DEMO_AGENTS:
+        for agent_id, tenant, name, languages, skills, order, email, capacity in DEMO_AGENTS:
             await rt.db.insert_ignore(
                 session,
                 HumanAgent,
@@ -322,7 +329,7 @@ async def seed_agents(rt: Runtime) -> None:
                     "status": "unavailable",
                     "languages": languages,
                     "skills": skills,
-                    "max_concurrent": 1,
+                    "max_concurrent": capacity,
                     "enabled": True,
                     "assignment_order": order,
                     "created_at": utcnow(),

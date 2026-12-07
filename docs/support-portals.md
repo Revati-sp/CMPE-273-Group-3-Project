@@ -140,12 +140,12 @@ These rules are enforced in `services/human-agent-service` and tested in `tests/
    - when both are Busy or Unavailable, new conversations wait in the queue.
 2. The queue is strictly first in, first out (`enqueued_at`, then the entry ID). Priority, VIP tier and long waits do not reorder it, and a conversation has at most one open queue entry (a unique index).
 3. A conversation starts only when the agent accepts it. An offer not accepted within `OFFER_TIMEOUT_SECONDS`, or rejected, returns to the queue (`conversation.requeued`) and goes to the next Available agent.
-4. Accepting makes the agent **Busy**. Resolving, or transferring back to the virtual agents or to another agent, makes them **Available** again when they have nothing else, and the next waiting customer is offered to them at once.
-5. An agent cannot set themselves Available while they have a conversation, a disabled agent cannot become Available at all, and a supervisor cannot change anyone's status.
+4. Accepting makes the agent **Busy** when the new conversation fills `max_concurrent`. Under that limit they stay **Available** and can take another. Resolving or transferring frees a slot, and they become **Available** again once they are under capacity. The next waiting customer is offered at once.
+5. An agent at capacity cannot set themselves Available, a disabled agent cannot become Available at all, and a supervisor cannot change anyone's status.
 6. Every assignment, acceptance, rejection, transfer and resolution runs in one database transaction, under a per-tenant advisory lock (`pg_advisory_xact_lock`). So a conversation is never assigned to two agents, and two agents can never both accept it.
-7. Transfers and reassignments only go to an agent who is enabled, Available and free.
+7. Transfers and reassignments only go to an agent who is enabled, Available, and under `max_concurrent`.
 
-The wait estimate assumes one conversation per Available agent. The seeded agents have `max_concurrent = 1`.
+The wait estimate divides the conversations ahead by the free slots (`max_concurrent` minus the open offers and assignments). The classroom seed gives Alice and Bob `max_concurrent = 1`. `HUMAN_AGENT_ASSIGNMENT_STRATEGY=demo_fixed_order` offers to the lowest `assignment_order` (Alice, then Bob). The default, `production_capacity_aware`, offers to the least-loaded online agent and does not treat those names as special.
 
 ## Events
 

@@ -57,7 +57,7 @@
 
 .eh-route-step__body {
   font-size: var(--eh-text-sm);
-  color: var(--eh-navy);
+  color: var(--eh-text);
 }
 
 .eh-route-step__arrow {

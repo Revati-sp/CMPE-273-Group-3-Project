@@ -8,6 +8,7 @@ import { Alert } from "../components/ui/Alert";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { SelectField, TextField } from "../components/ui/Field";
+import { ThemeToggle } from "../theme/ThemeToggle";
 
 const DEMO_ACCOUNTS: Record<string, [string, string][]> = {
   acme: [["Customer", "dana@acme.example"], ["VIP customer", "vic@acme.example"], ["Agent", "alice@acme.example"], ["Agent", "bob@acme.example"], ["Admin", "admin@acme.example"]],
@@ -74,6 +75,7 @@ export function Login({ onLogin, onDemo, preferredTenant = "" }: { onLogin: (ses
       </section>
       <section className="eh-auth__panel">
         <div className="eh-auth__form eh-stack">
+          <div className="eh-theme-row"><ThemeToggle /></div>
           {backendDown && (
             <Alert tone="warning" title="The EngageHub backend is not reachable">
               Start it with <code>docker compose up</code>, or explore the interface in demo mode with simulated data.

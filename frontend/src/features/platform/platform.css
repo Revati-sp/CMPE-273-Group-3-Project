@@ -21,7 +21,7 @@
   border-left-width: 4px;
   border-radius: var(--eh-radius);
   background: var(--eh-white);
-  color: var(--eh-navy);
+  color: var(--eh-text);
   text-align: left;
   cursor: pointer;
 }

@@ -1,11 +1,14 @@
 /* Base element styles for the application shell. Scoped under .eh-app so the classic views
    (src/styles.css) keep their own look until they are migrated. */
 .eh-app,
-.eh-auth {
+.eh-auth,
+.eh-portal,
+.eh-portal-home,
+.eh-portal-login {
   font-family: var(--eh-font);
   font-size: var(--eh-text);
   line-height: 1.5;
-  color: var(--eh-navy);
+  color: var(--eh-text);
   background: var(--eh-cream);
   -webkit-font-smoothing: antialiased;
 }
@@ -16,7 +19,7 @@
 .eh-auth h1,
 .eh-auth h2 {
   margin: 0;
-  color: var(--eh-navy);
+  color: var(--eh-text);
   letter-spacing: -0.01em;
 }
 .eh-app p,

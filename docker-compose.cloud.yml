@@ -1,0 +1,15 @@
+# One public port for the class demo. Used with the main compose file:
+#   docker compose -f docker-compose.yml -f docker-compose.cloud.yml up -d --build
+#
+# The gateway is the only service published on the machine's address. Kafka, Redis,
+# Postgres, Grafana, Jaeger, and Keycloak stay on the docker network. The frontend
+# is built with an empty sign-in authority so the page shows the password form
+# (Dana, engagehub-demo) instead of redirecting the browser to localhost.
+services:
+  api-gateway:
+    ports:
+      - "80:8080"
+  frontend:
+    build:
+      args:
+        VITE_OIDC_AUTHORITY: ""

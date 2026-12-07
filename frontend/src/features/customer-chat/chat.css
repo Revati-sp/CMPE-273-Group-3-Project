@@ -81,7 +81,7 @@
 }
 .eh-msg__sender {
   font-weight: 700;
-  color: var(--eh-navy);
+  color: var(--eh-text);
 }
 .eh-msg__bubble {
   padding: 10px 14px;
@@ -111,7 +111,7 @@
   background: var(--eh-sand);
   font-family: var(--eh-font-mono);
   font-size: 11px;
-  color: var(--eh-navy);
+  color: var(--eh-text);
 }
 .eh-seq--pending {
   color: var(--eh-slate);

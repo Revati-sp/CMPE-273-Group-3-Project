@@ -172,13 +172,35 @@ export const staffApi = {
   addNote: (token: string, id: string, text: string) => api<Note>(`human/conversations/${enc(id)}/notes`, { token, body: { text } }),
   context: (token: string, id: string) => api<ConversationContext>(`human/conversations/${enc(id)}/context`, { token }),
   /** Supervisor: a sign-in account (auth-service), then the agent profile (human-agent-service). */
-  createAgent: async (token: string, input: { name: string; email: string; password: string; skills: string[] }) => {
+  createAgent: async (token: string, input: { name: string; email: string; password: string; skills: string[]; maxConcurrent?: number }) => {
     const account = await api<{ id: string }>("auth/agents", { token, body: { name: input.name, email: input.email, password: input.password } });
-    return api<HumanAgent>("human/agents", { token, body: { id: account.id, name: input.name, email: input.email, skills: input.skills } });
+    return api<HumanAgent>("human/agents", {
+      token,
+      body: { id: account.id, name: input.name, email: input.email, skills: input.skills, max_concurrent: input.maxConcurrent ?? 3 },
+    });
   },
-  updateAgent: (token: string, id: string, fields: Partial<Pick<HumanAgent, "name" | "email" | "skills" | "enabled">>) =>
+  updateAgent: (token: string, id: string, fields: Partial<Pick<HumanAgent, "name" | "email" | "skills" | "enabled" | "max_concurrent">>) =>
     api<HumanAgent>(`human/agents/${enc(id)}`, { token, method: "PATCH", body: fields }),
 };
+
+/** Open conversations this agent is holding. Falls back to the one current conversation the list used to show. */
+export function agentLoad(agent: HumanAgent, assignedCount = 0): number {
+  if (typeof agent.active_conversations === "number") return agent.active_conversations;
+  if (agent.current_conversation) return 1;
+  return assignedCount;
+}
+
+export function agentLimit(agent: HumanAgent | undefined): number {
+  const value = agent?.max_concurrent;
+  return typeof value === "number" && value > 0 ? value : 1;
+}
+
+/** True when the agent cannot take another conversation. An offer occupies a slot as well. */
+export function agentFull(agent: HumanAgent | undefined, assignedCount = 0): boolean {
+  if (!agent) return assignedCount > 0;
+  const offer = agent.pending_offer ? 1 : 0;
+  return agentLoad(agent, assignedCount) + offer >= agentLimit(agent);
+}
 
 function toMessage(e: StoredEvent, viewerId: string): LiveMessage {
   const sender = e.payload.sender ?? {};

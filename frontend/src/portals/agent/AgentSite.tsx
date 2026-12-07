@@ -15,6 +15,9 @@ import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import { useLiveChat } from "../../hooks/useLiveChat";
 import {
   AGENT_STATUS_LABEL,
+  agentFull,
+  agentLimit,
+  agentLoad,
   duration,
   humanize,
   type HumanAgent,
@@ -58,6 +61,10 @@ export function AgentSite() {
   const offers = queue.data?.offers ?? [];
   const waiting = queue.data?.waiting ?? [];
   const active = assigned.find((e) => e.conversation_id === selected);
+  const self = (agents.data ?? []).find((a) => a.id === session?.user.id);
+  const limit = agentLimit(self);
+  const load = self ? agentLoad(self, assigned.length) : assigned.length;
+  const full = agentFull(self, assigned.length);
 
   useEffect(() => {
     if (!active && assigned.length > 0) setSelected(assigned[0].conversation_id);
@@ -82,7 +89,6 @@ export function AgentSite() {
   if (me.error && !me.data) return <ErrorState title="The human-agent service is not reachable" onRetry={me.refresh}>{me.error}</ErrorState>;
 
   const status = me.data?.status ?? "unavailable";
-  const chatting = assigned.length > 0;
   const disabled = me.data?.enabled === false;
 
   return (
@@ -96,10 +102,10 @@ export function AgentSite() {
           {disabled && <Alert tone="danger">A supervisor has disabled your account. You will not be offered conversations.</Alert>}
           <div className="eh-agent__status-buttons" role="group" aria-label="Set your status">
             {STATUSES.map((s) => {
-              const blocked = s.value === "available" && (chatting || disabled);
+              const blocked = s.value === "available" && (full || disabled);
               return (
                 <Button key={s.value} size="sm" variant={status === s.value ? "primary" : "secondary"} aria-pressed={status === s.value}
-                  disabled={blocked} title={blocked ? "Resolve or transfer your conversation first" : undefined}
+                  disabled={blocked} title={blocked ? "Resolve or transfer a conversation before becoming Available" : undefined}
                   loading={busy === `status:${s.value}`} onClick={() => act(`status:${s.value}`, () => staffApi.setStatus(token, s.value))}>
                   {s.label}
                 </Button>
@@ -107,11 +113,15 @@ export function AgentSite() {
             })}
           </div>
           <p className="eh-small eh-muted">
-            {chatting
-              ? "You are Busy while you have a conversation. Resolve or transfer it to become Available."
-              : status === "available"
-                ? "You will be offered the next customer waiting for a human."
-                : "Set yourself Available to be offered conversations."}
+            {full
+              ? limit === 1
+                ? "You are Busy while you have a conversation. Resolve or transfer it to become Available."
+                : `You are at capacity (${load} of ${limit}). Resolve or transfer a conversation to take another.`
+              : load > 0
+                ? `You are handling ${load} of ${limit} conversations and can take another.`
+                : status === "available"
+                  ? "You will be offered the next customer waiting for a human."
+                  : "Set yourself Available to be offered conversations."}
           </p>
         </Card>
 
@@ -125,7 +135,7 @@ export function AgentSite() {
                   <EntrySummary entry={entry} name={customerName(entry.customer_id)} />
                   <div className="eh-row">
                     <Button size="sm" variant="primary" loading={busy === `accept:${entry.conversation_id}`}
-                      onClick={() => act(`accept:${entry.conversation_id}`, async () => { await staffApi.accept(token, entry.conversation_id); setSelected(entry.conversation_id); }, "Conversation accepted. You are now Busy.")}>
+                      onClick={() => act(`accept:${entry.conversation_id}`, async () => { await staffApi.accept(token, entry.conversation_id); setSelected(entry.conversation_id); }, "Conversation accepted.")}>
                       Accept
                     </Button>
                     <Button size="sm" variant="ghost" loading={busy === `reject:${entry.conversation_id}`}
@@ -243,7 +253,7 @@ function AgentConversation({ session, entry, customerName, agents, busy, onResol
   });
   const context = usePolling(() => staffApi.context(token, entry.conversation_id), 60_000, [token, entry.conversation_id]);
   const resolved = snapshot.workflowState === "resolved";
-  const free = agents.filter((a) => a.status === "available" && a.enabled !== false && !a.current_conversation && !a.pending_offer);
+  const free = agents.filter((a) => a.status === "available" && a.enabled !== false && !agentFull(a));
   const sentiment = sentimentLabel(entry.sentiment, entry.frustrated);
   const customer = context.data?.customer;
 

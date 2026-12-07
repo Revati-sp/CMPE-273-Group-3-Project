@@ -151,6 +151,20 @@ describe("human-agent dashboard", () => {
     expect(screen.getByRole("region", { name: "Live chat with Customer One" })).toBeInTheDocument();
     expect(screen.getByText("Handoff summary")).toBeInTheDocument();
   });
+
+  it("lets an agent under capacity stay Available and take another conversation", async () => {
+    stubFetch({
+      "human/agents/me": { id: ALICE.user.id, name: "Alice Morgan", status: "available", enabled: true, skills: [] },
+      "human/queue": { offers: [], waiting: [], assigned: [entry({ status: "assigned", assigned_to: ALICE.user.id, assigned_at: new Date().toISOString() })] },
+      "customer/customers": CUSTOMERS,
+      "human/agents": [agent({ status: "available", max_concurrent: 3, active_conversations: 1 })],
+      "conversations/conv-1/context": { customer: { id: "cust-acme-customer1", name: "Customer One", tier: "standard" }, orders: [] },
+      "conversations/conv-1/notes": [],
+    });
+    renderApp("/human-agent/dashboard");
+    expect(await screen.findByRole("button", { name: "Set Available" })).toBeEnabled();
+    expect(screen.getByText(/1 of 3 conversations/)).toBeInTheDocument();
+  });
 });
 
 const VA: VirtualAgentStatus[] = [
@@ -211,6 +225,8 @@ describe("supervisor console", () => {
     await user.type(within(dialog).getByLabelText(/Initial password/), "casey-password");
     await user.click(within(dialog).getByRole("button", { name: "Add agent" }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("human/agents") && c.init?.method === "POST")).toBe(true));
+    const created = calls.find((c) => c.url.endsWith("human/agents") && c.init?.method === "POST");
+    expect(JSON.parse(String(created?.init?.body))).toMatchObject({ max_concurrent: 3, name: "Casey" });
     const order = calls.filter((c) => c.init?.method === "POST").map((c) => c.url.replace(/.*\/api\//, ""));
     expect(order).toEqual(["auth/agents", "human/agents"]);
   });

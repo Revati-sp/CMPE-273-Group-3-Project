@@ -54,7 +54,7 @@ The human agent's dashboard shows:
 
 | Area | What it shows or does |
 |---|---|
-| Status | The agent's name and status, with **Set Available**, **Set Busy** and **Set Unavailable** buttons. Unavailable is the agent's choice; **Offline** is shown when the agent is not signed in (no heartbeat). **Set Available** is disabled while the agent has a conversation. |
+| Status | The agent's name and status, with **Set Available**, **Set Busy** and **Set Unavailable** buttons. Unavailable is the agent's choice; **Offline** is shown when the agent is not signed in (no heartbeat). **Set Available** is disabled while the agent is at `max_concurrent`. |
 | Assigned to you | Offers with the customer, sentiment, escalation reason and handoff summary, each with **Accept** and **Reject**. |
 | My conversations | The accepted conversation. |
 | Waiting queue | Customers waiting, with their queue position and how long they have waited. |

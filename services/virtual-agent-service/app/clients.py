@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Protocol
 
 import httpx
 from engagehub_common.auth import service_token
@@ -41,6 +42,42 @@ def _owned_by(order: dict, tenant_id: str, customer_id: str) -> bool:
 
 def _public_order(order: dict) -> dict:
     return {field: order[field] for field in _ORDER_FIELDS}
+
+
+class DomainProvider(Protocol):
+    """The product and order data the virtual agents use, for one tenant and customer.
+
+    The built-in DomainClient calls EngageHub's product and order services (or any system
+    serving the same REST contract at PRODUCT_SERVICE_URL / ORDER_SERVICE_URL). A company with
+    its own catalogue and order system sets DOMAIN_PROVIDER="package.module:Name", a class called
+    with ``settings=`` that implements these methods. Raise DependencyUnavailable when the
+    backing system is down: the agent then hands the conversation to a person.
+    """
+
+    async def search_products(self, tenant_id, customer_id, *, query="", max_price=None) -> list[dict]: ...
+    async def recommendations(self, tenant_id, customer_id, *, max_price=None) -> list[dict]: ...
+    async def get_order(self, tenant_id, customer_id, order_id) -> dict | None: ...
+    async def list_orders(self, tenant_id, customer_id) -> list[dict]: ...
+    async def create_return(self, tenant_id, customer_id, order_id, reason, idempotency_key) -> dict | None: ...
+
+
+DOMAIN_METHODS = ("search_products", "recommendations", "get_order", "list_orders", "create_return")
+
+
+def build_domain(settings: ServiceSettings) -> DomainProvider:
+    """DOMAIN_PROVIDER: "http" (DomainClient) or "package.module:Name"."""
+    name = settings.domain_provider or "http"
+    if name == "http":
+        return DomainClient(settings)
+    from engagehub_common.plugins import build, is_object_path
+
+    if is_object_path(name):
+        provider = build(name, settings=settings)
+        missing = [m for m in DOMAIN_METHODS if not callable(getattr(provider, m, None))]
+        if missing:
+            raise TypeError(f"{name} does not implement DomainProvider: missing {missing}")
+        return provider
+    raise ValueError(f"unknown DOMAIN_PROVIDER: {name}")
 
 
 class DomainClient:
@@ -118,9 +155,7 @@ class DomainClient:
 
     async def list_orders(self, tenant_id, customer_id) -> list[dict]:
         if self._fixture_orders is not None:
-            return [
-                _public_order(item) for item in self._fixture_orders if _owned_by(item, tenant_id, customer_id)
-            ]
+            return [_public_order(item) for item in self._fixture_orders if _owned_by(item, tenant_id, customer_id)]
         response = await self._request(
             self.orders, self._order_breaker, "GET", "/orders",
             tenant_id=tenant_id, customer_id=customer_id, params={"customer_id": customer_id},

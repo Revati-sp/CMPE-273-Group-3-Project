@@ -9,15 +9,19 @@ Delivery uses a local adapter. This process does not send email or SMS.
 
 import logging
 from datetime import datetime
+from typing import Protocol
 
+import httpx
 from engagehub_common.auth import Principal, get_principal
 from engagehub_common.config import ServiceSettings
 from engagehub_common.events import EventEnvelope, EventType, derive_event_id
 from engagehub_common.messaging.bus import Record
 from engagehub_common.messaging.consumer import NonRetryableError
 from engagehub_common.metrics import DUPLICATES_SUPPRESSED
+from engagehub_common.plugins import build, is_object_path
 from engagehub_common.service import Runtime, create_service_app, get_runtime
 from engagehub_common.topics import AGENT_EVENTS, ANALYTICS, COMMERCE_EVENTS, ESCALATIONS, NOTIFICATIONS, SESSION_EVENTS
+from engagehub_common.webhooks import post_signed
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from sqlalchemy import Boolean, DateTime, Integer, String, Text, func, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -125,8 +129,43 @@ class LocalNotifier:
         )
 
 
+class Notifier(Protocol):
+    """Delivers one notification. Raise ConnectionError for a temporary failure (retried),
+    NonRetryableError when retrying cannot help (dead-lettered)."""
+
+    async def send(self, *, event_id: str, kind: str, recipient_id: str, title: str, body: str) -> None: ...
+
+
+class WebhookNotifier:
+    """NOTIFICATION_PROVIDER=webhook: a signed POST to the company's own sender
+    (NOTIFICATION_WEBHOOK_URL, NOTIFICATION_WEBHOOK_SECRET; engagehub_common/webhooks.py)."""
+
+    def __init__(self, settings, http: httpx.AsyncClient | None = None) -> None:
+        if not settings.notification_webhook_url:
+            raise ValueError("NOTIFICATION_PROVIDER=webhook needs NOTIFICATION_WEBHOOK_URL")
+        self.url = settings.notification_webhook_url
+        self.secret = settings.notification_webhook_secret
+        self.http = http or httpx.AsyncClient(timeout=5.0)
+
+    async def send(self, *, event_id: str, kind: str, recipient_id: str, title: str, body: str) -> None:
+        payload = {"event_id": event_id, "kind": kind, "recipient_id": recipient_id, "title": title, "body": body}
+        await post_signed(self.http, self.url, self.secret, event_id, payload)
+
+
+def build_notifier(settings) -> Notifier:
+    """NOTIFICATION_PROVIDER: "local", "webhook" or "package.module:Name" (called with settings=)."""
+    name = settings.notification_provider or "local"
+    if name == "local":
+        return LocalNotifier()
+    if name == "webhook":
+        return WebhookNotifier(settings)
+    if is_object_path(name):
+        return build(name, settings=settings)
+    raise ValueError(f"unknown NOTIFICATION_PROVIDER: {name}")
+
+
 class NotificationConsumer:
-    def __init__(self, rt: Runtime, notifier: LocalNotifier) -> None:
+    def __init__(self, rt: Runtime, notifier: Notifier) -> None:
         self.rt = rt
         self.notifier = notifier
         self.db_failures = 0
@@ -293,7 +332,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
         await rt.db.create_schema(Base)
-        notifier = LocalNotifier()
+        notifier = build_notifier(settings)
         consumer = NotificationConsumer(rt, notifier)
         app.state.notifier = notifier
         app.state.consumer = consumer

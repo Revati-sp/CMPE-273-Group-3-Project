@@ -30,6 +30,8 @@ async def db(request):
         database = Database(POSTGRES)
         async with database.engine.begin() as conn:
             await conn.run_sync(ReplyBase.metadata.drop_all)
+            # The schema is rebuilt by the migrations, which skip versions already recorded.
+            await conn.exec_driver_sql("DROP TABLE IF EXISTS schema_migrations")
     await database.create_schema(ReplyBase)
     database.url = POSTGRES if request.param == "postgres" else None
     yield database

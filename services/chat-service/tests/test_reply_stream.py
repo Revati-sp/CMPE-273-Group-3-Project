@@ -65,6 +65,8 @@ def _fresh_postgres(url: str) -> Database:
         db = Database(url)
         async with db.engine.begin() as conn:
             await conn.run_sync(ReplyBase.metadata.drop_all)
+            # The schema is rebuilt by the migrations, which skip versions already recorded.
+            await conn.exec_driver_sql("DROP TABLE IF EXISTS schema_migrations")
         await db.dispose()
 
     asyncio.run(reset())

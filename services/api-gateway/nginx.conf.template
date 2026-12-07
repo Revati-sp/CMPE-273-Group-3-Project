@@ -85,6 +85,15 @@ server {
         proxy_pass http://$auth_upstream:8000;
     }
 
+    # The supervisor console's read API lives in human-agent-service under /supervisor/. A prefix
+    # location wins over the regex below, so the path keeps its /supervisor prefix and does not
+    # collide with that service's own /queue and /conversations routes.
+    location ^~ /api/supervisor/ {
+        set $supervisor_upstream human-agent-service${UPSTREAM_SUFFIX};
+        rewrite ^/api/(supervisor/.*)$ /$1 break;
+        proxy_pass http://$supervisor_upstream:8000;
+    }
+
     location ~ ^/api/(?<api_name>[a-z]+)/ {
         if ($api_upstream = "") {
             return 404;

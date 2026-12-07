@@ -67,7 +67,13 @@ export interface HumanAgent {
   id: string;
   name: string;
   email?: string;
-  status: string; // available | busy | offline (shown as "Unavailable")
+  /** available, busy or unavailable as the agent chose it; offline when not signed in (no heartbeat). */
+  status: string;
+  chosen_status?: string;
+  online_since?: string | null;
+  last_heartbeat?: string | null;
+  assignment_order?: number;
+  active_conversation_id?: string | null;
   enabled?: boolean;
   online?: boolean;
   last_active_at?: string | null;
@@ -205,8 +211,8 @@ export const WORKFLOW_LABEL: Record<string, string> = {
   resolved: "Resolved",
 };
 
-/** "Unavailable" is the agent-facing name of the backend's "offline" status. */
-export const AGENT_STATUS_LABEL: Record<string, string> = { available: "Available", busy: "Busy", offline: "Unavailable" };
+/** Unavailable is the agent's choice; Offline means they are not signed in (no heartbeat). */
+export const AGENT_STATUS_LABEL: Record<string, string> = { available: "Available", busy: "Busy", unavailable: "Unavailable", offline: "Offline" };
 
 export function sentimentLabel(sentiment: number | undefined, frustrated?: boolean): { label: string; tone: "danger" | "warning" | "success" | "neutral" } {
   if (frustrated || (sentiment ?? 0) <= -0.5) return { label: "Frustrated", tone: "danger" };

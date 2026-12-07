@@ -1,10 +1,12 @@
 """Human agent service: agent status, the queue and the workspace API."""
 
+from pathlib import Path
 from typing import Literal
 
 import httpx
 from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, Principal, require_roles
 from engagehub_common.config import ServiceSettings
+from engagehub_common.events import utcnow
 from engagehub_common.service import Runtime, create_service_app
 from engagehub_common.session.grpc_client import GrpcHistoryClient
 from engagehub_common.session.log import ConversationLog
@@ -12,26 +14,54 @@ from engagehub_common.session.store import SessionStore
 from engagehub_common.topics import ESCALATIONS
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import select, update
 
 from app.models import Base, HumanAgent, InternalNote
 from app.service import QueueService
+from app.supervisor import router as supervisor_router
 
 router = APIRouter()
 agent_only = require_roles(ROLE_AGENT)
 staff = require_roles(ROLE_AGENT, ROLE_ADMIN)
 supervisor = require_roles(ROLE_ADMIN)  # supervisors sign in with admin accounts
 
+# (id, tenant, name, languages, skills, assignment order, email). Two human agents per tenant;
+# the assignment order breaks ties between agents who came online at the same time.
 DEMO_AGENTS = (
-    ("agent-acme-alice", "acme", "Alice Morgan", ["en"], ["products", "orders", "returns"]),
-    ("agent-acme-bob", "acme", "Bob Reyes", ["en", "es"], ["billing", "technical", "complaints"]),
-    ("agent-globex-carol", "globex", "Carol Chen", ["en"], ["products", "technical", "orders"]),
-    ("agent-globex-dave", "globex", "Dave Okafor", ["en", "es"], ["billing", "returns", "complaints"]),
+    ("agent-acme-alice", "acme", "Alice Morgan", ["en"], ["products", "orders", "returns"], 1, "alice@acme.example"),
+    (
+        "agent-acme-bob",
+        "acme",
+        "Bob Reyes",
+        ["en", "es"],
+        ["billing", "technical", "complaints"],
+        2,
+        "bob@acme.example",
+    ),
+    (
+        "agent-globex-carol",
+        "globex",
+        "Carol Chen",
+        ["en"],
+        ["products", "technical", "orders"],
+        1,
+        "carol@globex.example",
+    ),
+    (
+        "agent-globex-dave",
+        "globex",
+        "Dave Okafor",
+        ["en", "es"],
+        ["billing", "returns", "complaints"],
+        2,
+        "dave@globex.example",
+    ),
 )
 
 
 class StatusRequest(BaseModel):
-    status: Literal["available", "busy", "offline"]
+    # "offline" is the older name of "unavailable"; it is stored as unavailable.
+    status: Literal["available", "busy", "unavailable", "offline"]
 
 
 class NoteRequest(BaseModel):
@@ -95,6 +125,25 @@ async def update_agent(
     return await q.update_agent(principal, agent_id, body.model_dump(exclude_none=True))
 
 
+@router.get("/agents/{agent_id}/conversations")
+async def agent_conversations(
+    agent_id: str, include_closed: bool = False, principal: Principal = Depends(staff), q: QueueService = Depends(queue)
+) -> list[dict]:
+    """The conversations offered to or owned by an agent. Agents see their own; supervisors any
+    agent of their tenant."""
+    if principal.role == ROLE_AGENT and principal.subject != agent_id:
+        raise HTTPException(403, "agents can only list their own conversations")
+    return await q.agent_conversations(principal.tenant_id, agent_id, include_closed)
+
+
+@router.get("/conversations/{conversation_id}/assignments")
+async def conversation_assignments(
+    conversation_id: str, principal: Principal = Depends(staff), q: QueueService = Depends(queue)
+) -> list[dict]:
+    """Every assignment step of the conversation: offered, accepted, rejected, transferred..."""
+    return await q.assignment_history(principal.tenant_id, conversation_id)
+
+
 @router.get("/agents/me")
 async def me(principal: Principal = Depends(agent_only), q: QueueService = Depends(queue)) -> dict:
     agent = await q.get_or_create_agent(principal)
@@ -102,7 +151,7 @@ async def me(principal: Principal = Depends(agent_only), q: QueueService = Depen
     return {
         "id": agent.id,
         "name": agent.name,
-        "status": agent.status,
+        "status": "unavailable" if agent.status == "offline" else agent.status,  # the agent's own choice
         "enabled": agent.enabled is not False,
         "languages": agent.languages,
         "skills": agent.skills,
@@ -256,30 +305,12 @@ async def conversation_context(conversation_id: str, request: Request, principal
     }
 
 
-# Columns added after the first release. create_all() does not alter existing tables, so a
-# database created by an older build gets them here (PostgreSQL only; SQLite tests start empty).
-UPGRADES = (
-    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE",
-    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS email VARCHAR(254) NOT NULL DEFAULT ''",
-    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMP WITH TIME ZONE",
-    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS handoff JSON",
-    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS handler VARCHAR(64) NOT NULL DEFAULT ''",
-    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS frustrated BOOLEAN NOT NULL DEFAULT FALSE",
-    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS timed_out BOOLEAN NOT NULL DEFAULT FALSE",
-)
-
-
-async def upgrade_schema(rt: Runtime) -> None:
-    if rt.db.dialect != "postgresql":
-        return
-    async with rt.db.session() as session:
-        for statement in UPGRADES:
-            await session.execute(text(statement))
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
 
 
 async def seed_agents(rt: Runtime) -> None:
     async with rt.db.session() as session:
-        for agent_id, tenant, name, languages, skills in DEMO_AGENTS:
+        for agent_id, tenant, name, languages, skills, order, email in DEMO_AGENTS:
             await rt.db.insert_ignore(
                 session,
                 HumanAgent,
@@ -287,11 +318,22 @@ async def seed_agents(rt: Runtime) -> None:
                     "id": agent_id,
                     "tenant_id": tenant,
                     "name": name,
-                    "status": "offline",
+                    "email": email,
+                    "status": "unavailable",
                     "languages": languages,
                     "skills": skills,
                     "max_concurrent": 1,
+                    "enabled": True,
+                    "assignment_order": order,
+                    "created_at": utcnow(),
+                    "updated_at": utcnow(),
                 },
+            )
+            # Rows seeded by an older build have the default order and no email.
+            await session.execute(
+                update(HumanAgent)
+                .where(HumanAgent.id == agent_id, HumanAgent.assignment_order == 100)
+                .values(assignment_order=order, email=email)
             )
 
 
@@ -299,8 +341,7 @@ def create_app(runtime: Runtime | None = None, history=None, http: httpx.AsyncCl
     settings = ServiceSettings(service_name="human-agent-service")
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
-        await rt.db.create_schema(Base)
-        await upgrade_schema(rt)
+        await rt.db.migrate(MIGRATIONS, Base)  # versioned SQL on PostgreSQL; the models on SQLite
         if settings.seed_demo_data:
             await seed_agents(rt)
         store = SessionStore(rt.redis, settings.session_ttl_seconds)
@@ -314,4 +355,5 @@ def create_app(runtime: Runtime | None = None, history=None, http: httpx.AsyncCl
         "EngageHub Human Agent Service", settings, runtime=runtime, kafka=True, redis=True, db=True, setup=setup
     )
     app.include_router(router)
+    app.include_router(supervisor_router)
     return app

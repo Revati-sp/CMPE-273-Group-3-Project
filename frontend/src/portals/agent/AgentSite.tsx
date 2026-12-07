@@ -29,10 +29,10 @@ import { usePolling } from "../shared/usePolling";
 const STATUSES = [
   { value: "available", label: "Set Available", tone: "success" },
   { value: "busy", label: "Set Busy", tone: "warning" },
-  { value: "offline", label: "Set Unavailable", tone: "neutral" },
+  { value: "unavailable", label: "Set Unavailable", tone: "neutral" },
 ] as const;
 
-const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = { available: "success", busy: "warning", offline: "neutral" };
+const STATUS_TONE: Record<string, "success" | "warning" | "neutral"> = { available: "success", busy: "warning", unavailable: "neutral", offline: "neutral" };
 
 /**
  * The human agent's dashboard (/human-agent/dashboard). Conversations are offered by the
@@ -81,7 +81,7 @@ export function AgentSite() {
   if (!session) return null;
   if (me.error && !me.data) return <ErrorState title="The human-agent service is not reachable" onRetry={me.refresh}>{me.error}</ErrorState>;
 
-  const status = me.data?.status ?? "offline";
+  const status = me.data?.status ?? "unavailable";
   const chatting = assigned.length > 0;
   const disabled = me.data?.enabled === false;
 

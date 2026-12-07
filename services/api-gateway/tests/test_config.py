@@ -58,3 +58,13 @@ def test_agent_live_chat_socket_is_proxied_with_upgrade():
     block = block[: block.index("\n    }")]
     assert "proxy_set_header Upgrade $http_upgrade" in block
     assert "chat-service${UPSTREAM_SUFFIX}" in block
+
+
+def test_supervisor_api_keeps_its_prefix_and_resolves_at_request_time():
+    block = CONFIG[CONFIG.index("location ^~ /api/supervisor/") :]
+    block = block[: block.index("\n    }")]
+    assert "set $supervisor_upstream human-agent-service${UPSTREAM_SUFFIX};" in block
+    assert "rewrite ^/api/(supervisor/.*)$ /$1 break;" in block
+    assert "proxy_pass http://$supervisor_upstream:8000;" in block
+    # A prefix location wins over the regex API route whatever the order; keep it first for readers.
+    assert CONFIG.index("location ^~ /api/supervisor/") < CONFIG.index("location ~ ^/api/(?<api_name>")

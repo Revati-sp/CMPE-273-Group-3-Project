@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, require_roles, verify_token
+from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, authenticate, require_roles
 from engagehub_common.config import ServiceSettings
 from engagehub_common.conversation_events import ConversationEvent
 from engagehub_common.events import new_id
@@ -45,7 +45,6 @@ from app.replies.consumer import TRANSIENT_ERRORS, AgentResponseConsumer, ReplyC
 from app.replies.cursor import CursorStore
 from app.replies.hub import ReplyHub
 from app.replies.log import ConversationOwnedElsewhere, MessageLog
-from app.replies.models import ReplyBase
 from app.replies.models import migrate as migrate_reply_log
 from app.replies.schemas import ID_PATTERN, SequencedMessage, VirtualAgentReplyProduced
 from app.replies.session import SessionSnapshotStore
@@ -107,11 +106,10 @@ async def chat_socket(websocket: WebSocket) -> None:
     """The first frame must be ``hello``. Tokens are not put in URLs, which get logged."""
     await websocket.accept()
     core: ChatCore = websocket.app.state.core
-    settings: ServiceSettings = websocket.app.state.settings
     try:
         raw = await asyncio.wait_for(websocket.receive_json(), timeout=HELLO_TIMEOUT_SECONDS)
         hello = HelloFrame.model_validate(raw)
-        principal = verify_token(settings.jwt_secret, hello.token, settings.jwt_algorithm)
+        principal = await authenticate(websocket.app, hello.token)
     except (TimeoutError, ValidationError, TokenError, ValueError, KeyError, WebSocketDisconnect):
         await _close_quietly(websocket, CLOSE_UNAUTHORIZED, "authentication required")
         return
@@ -153,8 +151,7 @@ def create_app(runtime: Runtime | None = None, history=None, pod_name: str | Non
     settings = ServiceSettings(service_name="chat-service")
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
-        await rt.db.create_schema(ReplyBase)
-        await migrate_reply_log(rt.db)
+        await migrate_reply_log(rt.db)  # versioned migrations (migrations/); the models on SQLite
         store = SessionStore(rt.redis, settings.session_ttl_seconds)
         client = history or GrpcHistoryClient(settings.session_grpc_target, settings.jwt_secret, settings.service_name)
         core = ChatCore(settings, store, rt.producer, client, pod_name=pod_name)
@@ -208,7 +205,7 @@ def setup_kafka_replay(app: FastAPI, rt: Runtime) -> None:
     core: ChatCore = app.state.core
     store = ConversationEventStore(rt.db)
     snapshots = LiveSnapshotTable()
-    app.state.live_snapshots = LiveSnapshotPublisher(rt.producer, core.pod, app.state.live_sessions)
+    app.state.live_snapshots = LiveSnapshotPublisher(rt.producer, core.pod, app.state.live_sessions, core.store)
     app.state.kafka_replay = KafkaReplay(store, app.state.live_sessions, snapshots)
     core.replay_store = store
     # One group across all pods: each record is stored once. Offsets are committed only after

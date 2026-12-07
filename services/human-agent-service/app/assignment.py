@@ -1,4 +1,14 @@
-"""Pure assignment logic: who gets the next conversation, and how long is the wait."""
+"""Pure assignment logic: who gets the next conversation, and how long is the wait.
+
+The demo rules (docs/support-portals.md):
+
+- An agent is offered a conversation only when they are enabled, online (a live heartbeat),
+  Available, and have no open offer and no active conversation: one conversation at a time.
+- Among those, the agent who came online first gets it; the configured ``assignment_order``
+  (Alice 1, Bob 2) breaks ties, then the agent ID. Language, skills, load and idle time are
+  not used, so the order is deterministic.
+- The queue is strictly first in, first out (``enqueued_at``, then the entry ID).
+"""
 
 from __future__ import annotations
 
@@ -6,50 +16,39 @@ from datetime import UTC, datetime
 
 from app.models import STATUS_AVAILABLE, HumanAgent, QueueEntry
 
-INTENT_SKILLS = {
-    "billing": "billing",
-    "returns": "returns",
-    "technical": "technical",
-    "complaint": "complaints",
-    "order": "orders",
-    "product": "products",
-}
+NEVER = datetime.max.replace(tzinfo=UTC)
 
 
-def pick_agent(entry: QueueEntry, agents: list[HumanAgent], workload: dict[str, int]) -> HumanAgent | None:
-    """Best available agent: language, then specialisation, then load, then longest idle."""
-    # One conversation at a time: an agent with an open offer or an active conversation is not
-    # offered another, so while Alice is busy the next conversation goes to Bob, and when both
-    # are busy (or unavailable) it waits in the queue.
-    candidates = [
-        a
-        for a in agents
-        if a.tenant_id == entry.tenant_id
-        and a.status == STATUS_AVAILABLE
-        and getattr(a, "enabled", True) is not False
-        and workload.get(a.id, 0) == 0
-        and a.id not in (entry.rejected_by or [])
-    ]
+def eligible(agent: HumanAgent, entry: QueueEntry, workload: dict[str, int], presence: dict[str, datetime]) -> bool:
+    return (
+        agent.tenant_id == entry.tenant_id
+        and agent.status == STATUS_AVAILABLE
+        and getattr(agent, "enabled", True) is not False
+        and agent.id in presence
+        and workload.get(agent.id, 0) == 0
+        and agent.id not in (entry.rejected_by or [])
+    )
+
+
+def assignment_rank(agent: HumanAgent, presence: dict[str, datetime]) -> tuple:
+    online_since = presence.get(agent.id, NEVER)
+    if online_since.tzinfo is None:
+        online_since = online_since.replace(tzinfo=UTC)
+    order = getattr(agent, "assignment_order", None)
+    return (online_since, order if order is not None else 1_000_000, agent.id)
+
+
+def pick_agent(
+    entry: QueueEntry, agents: list[HumanAgent], workload: dict[str, int], presence: dict[str, datetime]
+) -> HumanAgent | None:
+    """The first eligible agent by (came online first, assignment order, ID), or None."""
+    candidates = [a for a in agents if eligible(a, entry, workload, presence)]
     if not candidates:
         return None
-    skill = INTENT_SKILLS.get(entry.intent)
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-
-    def rank(agent: HumanAgent):
-        idle_since = agent.last_assigned_at or epoch
-        if idle_since.tzinfo is None:
-            idle_since = idle_since.replace(tzinfo=UTC)
-        return (
-            0 if entry.language in (agent.languages or []) else 1,
-            0 if skill and skill in (agent.skills or []) else 1,
-            workload.get(agent.id, 0),
-            idle_since,
-        )
-
-    return min(candidates, key=rank)
+    return min(candidates, key=lambda a: assignment_rank(a, presence))
 
 
 def estimate_wait_seconds(position: int, agents: list[HumanAgent], average_handle_seconds: int) -> int:
-    """Rough estimate: the conversations ahead divided by the available parallel capacity."""
+    """Rough estimate: the conversations ahead divided by the agents who can take one."""
     capacity = sum(1 for a in agents if a.status == STATUS_AVAILABLE and getattr(a, "enabled", True) is not False)
     return int(position * average_handle_seconds / max(capacity, 1))

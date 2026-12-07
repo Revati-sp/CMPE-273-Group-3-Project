@@ -10,6 +10,7 @@ import { useToast } from "../../components/ui/Toast";
 import type { Tone } from "../../types/connection";
 import { Transcript } from "../shared/Transcript";
 import {
+  AGENT_STATUS_LABEL,
   type Conversation,
   duration,
   type HumanAgent,
@@ -141,7 +142,7 @@ export function ConversationsTab() {
   const escalations = (vaStatus.data?.agents ?? []).reduce((n, a) => n + a.escalations, 0);
   const humanKpis = humans.slice(0, 4).map((a: HumanAgent) => ({
     label: `${a.name.split(" ")[0]} is`,
-    value: a.status === "busy" ? "Busy" : a.status === "available" ? "Available" : "Unavailable",
+    value: AGENT_STATUS_LABEL[a.status] ?? a.status,
     tone: (a.status === "busy" ? "warning" : a.status === "available" ? "success" : "neutral") as Tone,
   }));
 

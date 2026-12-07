@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, get_principal, require_roles, verify_token
+from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, authenticate, get_principal, require_roles
 from engagehub_common.events import new_id, utcnow
 from engagehub_common.logging_setup import bind_event_context
 from engagehub_common.messaging.bus import PublishError
@@ -218,11 +218,10 @@ async def publish_fake_replies(
 async def customer_socket(websocket: WebSocket, conversation_id: str) -> None:
     """First frame: {"type": "hello", "token": "<JWT>"}. Tokens never go in the URL."""
     await websocket.accept()
-    settings = websocket.app.state.settings
     hub = _hub(websocket)
     try:
         hello = HelloFrame.model_validate(await asyncio.wait_for(websocket.receive_json(), HELLO_TIMEOUT_SECONDS))
-        principal = verify_token(settings.jwt_secret, hello.token, settings.jwt_algorithm)
+        principal = await authenticate(websocket.app, hello.token)
     except (TimeoutError, ValidationError, TokenError, ValueError, KeyError, WebSocketDisconnect):
         await _close(websocket, CLOSE_UNAUTHORIZED, "authentication required")
         return

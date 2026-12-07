@@ -139,6 +139,9 @@ class Target:
     name: str  # container or pod name
     pod: str  # the name Chat Service reports as its pod (container hostname or pod name)
     networks: list[str] = field(default_factory=list)
+    # Compose DNS aliases per network (the service name "chat-service" among them). Reconnecting
+    # without them would leave the gateway unable to resolve this replica after a partition.
+    aliases: dict[str, list[str]] = field(default_factory=dict)
 
 
 class ComposeFaults:
@@ -157,8 +160,9 @@ class ComposeFaults:
         out = []
         for container in self.run(["docker", "compose", "ps", "-q", "chat-service"]).split():
             info = json.loads(self.run(["docker", "inspect", container]))[0]
-            out.append(Target(info["Name"].lstrip("/"), info["Config"]["Hostname"],
-                              list(info["NetworkSettings"]["Networks"])))  # fmt: skip
+            networks = info["NetworkSettings"]["Networks"]
+            aliases = {net: list(settings.get("Aliases") or []) for net, settings in networks.items()}
+            out.append(Target(info["Name"].lstrip("/"), info["Config"]["Hostname"], list(networks), aliases))
         return out
 
     def inject_commands(self, target: Target) -> list[list[str]]:
@@ -174,7 +178,11 @@ class ComposeFaults:
         if self.mode == "pause":
             return [["docker", "unpause", target.name]]
         if self.mode == "partition":
-            return [["docker", "network", "connect", net, target.name] for net in target.networks]
+            return [
+                ["docker", "network", "connect", *[arg for a in target.aliases.get(net, []) for arg in ("--alias", a)],
+                 net, target.name]
+                for net in target.networks
+            ]  # fmt: skip
         return [["docker", "start", target.name]]
 
     def metrics(self, target: Target) -> str:
@@ -349,6 +357,9 @@ async def open_on(url, token, conversation_id, *, avoid: str = "", want: str = "
         if (not want or sock.pod == want) and (not avoid or sock.pod != avoid):
             return sock, frames
         await sock.close()
+        # The gateway resolves the replicas through DNS and caches the answer for a few seconds
+        # (resolver valid=3s): spread the attempts so the round-robin moves to another replica.
+        await asyncio.sleep(0.3)
     raise DemoFailure(f"the gateway never routed {'to ' + want if want else 'away from ' + avoid}")
 
 
@@ -363,7 +374,7 @@ async def run(args) -> dict:
     ws_base = args.gateway.replace("http", "ws", 1)
     victim: Target | None = None
     injected = False
-    customer = agent = None
+    customer = agent = stale = None
     try:
         async with httpx.AsyncClient(base_url=args.gateway, timeout=5) as http:
 
@@ -446,7 +457,12 @@ async def run(args) -> dict:
             apply(faults, faults.inject_commands(victim))
             injected = True
             failed_at = time.monotonic()
-            await customer.close()  # its pod no longer answers: the client drops the socket
+            if args.mode == "pause":
+                # A paused container keeps its TCP connections. Keep the old socket (unused) to show,
+                # once the instance resumes, that it can no longer write: it has been fenced.
+                stale = customer
+            else:
+                await customer.close()  # its pod no longer answers: the client drops the socket
 
             step(4, "Alice keeps writing while the customer is cut off")
             during = [await agent.say(f"While you were away ({n}).") for n in (1, 2)]
@@ -483,6 +499,13 @@ async def run(args) -> dict:
             expected = "lease_expired" if faults.detects_by_lease[args.mode] else "released"
             why = "its lease was not renewed" if expected == "lease_expired" else "the owner released it"
             check(reason == expected, f"handover reason {reason}: {why}")
+            # The new owner records completion after it has sent the replay: a read right after the
+            # claim can still see handover_started, so give it a few seconds.
+            for _ in range(20):
+                if after["state"] in ("handover_completed", "active"):
+                    break
+                await asyncio.sleep(0.5)
+                after = await status()
             check(after["state"] in ("handover_completed", "active"), f"state {after['state']}")
 
             step(6, "Messages after the last acknowledged sequence are replayed")
@@ -521,6 +544,18 @@ async def run(args) -> dict:
         apply(faults, faults.heal_commands(victim))
         injected = False
         await asyncio.sleep(args.settle_seconds)
+        fencing = None
+        if stale is not None:
+            step("fence", "The resumed instance cannot write for the conversation it lost")
+            fencing = await write_through_stale(stale, conversation_id)
+            check(fencing["refused"], f"{victim.pod} refused the write: error {fencing['error_codes']}, "
+                  f"close code {fencing['close_code']}")  # fmt: skip
+            async with httpx.AsyncClient(base_url=args.gateway, timeout=5) as http:  # the run's client is closed
+                response = await http.get(f"/api/chat/live/{TENANT}/{conversation_id}/status", headers=alice_headers)
+                after = response.json()
+            check(after["head_sequence"] == final["head_sequence"] and after["owner"]["pod"] == final["owner"]["pod"],
+                  f"nothing was committed through the old owner (head still {after['head_sequence']}, "
+                  f"owner still {after['owner']['pod']} generation {after['owner']['generation']})")  # fmt: skip
         metrics_after = sum_metrics(faults, survivors)
         report = {
             "conversation_id": conversation_id,
@@ -539,16 +574,43 @@ async def run(args) -> dict:
             "missing_sequences": [],
             "duplicate_messages_shown": 0,
             "handover_history": final["handover_history"],
+            "old_owner_fencing": fencing,
             "metric_deltas": metric_deltas(metrics_before, metrics_after),
         }
         print_report(report)
         return report
     finally:
-        for sock in (customer, agent):
+        for sock in (customer, agent, stale):
             if sock is not None:
                 await sock.close()
         if injected and victim is not None:
             apply(faults, faults.heal_commands(victim), check=False)
+
+
+async def write_through_stale(stale: LiveSocket, conversation_id: str) -> dict:
+    """Send one message on the connection to the old owner; collect its answer and close code.
+
+    Refused means the server closed with 4409 (superseded) or answered stale_owner/superseded."""
+    import websockets
+
+    codes: list[str] = []
+    close_code = None
+    try:
+        await stale.socket.send(json.dumps({"type": "message", "tenant_id": TENANT, "conversation_id": conversation_id,
+                                            "client_message_id": f"stale-{uuid.uuid4().hex[:12]}",
+                                            "text": "sent through the old owner"}))  # fmt: skip
+        while True:
+            frame = json.loads(await asyncio.wait_for(stale.socket.recv(), 10))
+            if frame.get("type") == "error":
+                codes.append(frame.get("code", ""))
+            if frame.get("type") == "delivered":
+                break  # a commit through the old owner: not refused
+    except websockets.ConnectionClosed as exc:
+        close_code = exc.rcvd.code if exc.rcvd else None
+    except TimeoutError:
+        pass
+    refused = close_code == 4409 or any(c in ("stale_owner", "superseded") for c in codes)
+    return {"refused": refused, "error_codes": codes, "close_code": close_code}
 
 
 def sum_metrics(faults, targets: list[Target]) -> dict[str, float]:

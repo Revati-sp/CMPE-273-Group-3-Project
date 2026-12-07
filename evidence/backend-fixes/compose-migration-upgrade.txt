@@ -1,0 +1,44 @@
+# Versioned migrations applied to the EXISTING Docker Compose databases (created by older builds)
+# 2026-12-07T00:57:00Z, commit bb06265
+
+## Start-up logs (two chat-service replicas started together; one applied, one found nothing to do)
+chat-service-1  | {"level": "INFO", "service": "chat-service", "pod": "96395b44266b", "logger": "engagehub_common.migrations", "message": "migration applied", "version": "0001", "migration": "baseline"}
+chat-service-1  | {"level": "INFO", "service": "chat-service", "pod": "96395b44266b", "logger": "engagehub_common.migrations", "message": "migration applied", "version": "0002", "migration": "upgrade_existing"}
+human-agent-service-1  | {"level": "INFO", "service": "human-agent-service", "pod": "66290c56b5d5", "logger": "engagehub_common.migrations", "message": "migration applied", "version": "0001", "migration": "baseline"}
+human-agent-service-1  | {"level": "INFO", "service": "human-agent-service", "pod": "66290c56b5d5", "logger": "engagehub_common.migrations", "message": "migration applied", "version": "0002", "migration": "upgrade_existi
+
+## eh_chat.schema_migrations
+ version |       name       |          applied_at           
+---------+------------------+-------------------------------
+ 0001    | baseline         | 2026-12-07 00:56:37.594019+00
+ 0002    | upgrade_existing | 2026-12-07 00:56:37.594019+00
+(2 rows)
+
+## eh_chat: message foreign key (NOT VALID on existing rows, enforced for new ones)
+            conname            | convalidated 
+-------------------------------+--------------
+ fk_chat_messages_conversation | f
+(1 row)
+
+## eh_human.schema_migrations
+ version |       name       |          applied_at           
+---------+------------------+-------------------------------
+ 0001    | baseline         | 2026-12-07 00:56:41.462286+00
+ 0002    | upgrade_existing | 2026-12-07 00:56:41.462286+00
+(2 rows)
+
+## eh_human: demo agents after the upgrade
+        id        |  status   | assignment_order |       email        | enabled 
+------------------+-----------+------------------+--------------------+---------
+ agent-acme-alice | busy      |                1 | alice@acme.example | t
+ agent-acme-bob   | available |                2 | bob@acme.example   | t
+(2 rows)
+
+## eh_human: new history tables and the one-open-entry index
+                indexname                 
+------------------------------------------
+ ix_agent_assignments_tenant_conversation
+ ix_agent_status_changes_tenant_agent
+ uq_queue_open_conversation
+(3 rows)
+

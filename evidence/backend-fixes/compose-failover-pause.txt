@@ -1,0 +1,101 @@
+# python scripts/chaos/live_chat_failover.py --mode pause   (Docker Compose, two chat-service replicas)
+# 2026-12-07T01:00:22Z, branch revati/backend-fixes (script includes the [fence] step added in this branch)
+
+
+[1] The customer starts a conversation; a human agent takes it
+    ok  2 chat-service instances: engagehub-chat-service-1, engagehub-chat-service-2
+    ok  logged in as dana@acme.example
+    ok  logged in as alice@acme.example
+    ok  conversation 7c78f873-7234-422f-bd99-e363c89a2eba
+    ok  customer connected to 96395b44266b
+    ok  the conversation reached the human-agent queue (offers)
+    ok  Alice accepted the conversation
+    ok  Alice connected through a different instance (f957c8ea407d)
+
+[2] Messages are exchanged; the customer acknowledges only some
+    ok  customer: 'Order 1001 still has not arrived.' committed as 6
+    ok  agent: 'Sorry about that, checking now.' committed as 7
+    ok  customer: 'Thank you.' committed as 8
+    ok  agent: 'It left the warehouse yesterday.' committed as 9
+    ok  customer acknowledged up to 7
+    ok  96395b44266b owns the conversation, generation 1
+
+[3] The owning instance becomes unavailable (compose, mode pause)
+    $ docker pause engagehub-chat-service-1
+
+[4] Alice keeps writing while the customer is cut off
+    ok  committed [10, 11] through f957c8ea407d
+
+[5] The customer reconnects; a healthy instance detects the failure and claims the session
+    reconnect attempt failed (TimeoutError); retrying
+    reconnect attempt failed (TimeoutError); retrying
+    busy: 96395b44266b still holds the lease, retry in 1962 ms
+    ok  reconnected within 90.0 s
+    ok  f957c8ea407d claimed the session
+    ok  owner generation 1 -> 2
+    ok  handover reason lease_expired: its lease was not renewed
+    ok  state handover_completed
+
+[6] Messages after the last acknowledged sequence are replayed
+    ok  replayed [8, 9, 10, 11] after 7
+
+[7] Messages appear in the correct order
+    ok  sequences 1..11 in order
+
+[8] No message is duplicated
+    ok  the replay sent each message once
+    5 message(s) delivered before the failure but not acknowledged were sent again and dropped by sequence number (at-least-once delivery)
+    ok  a resent client_message_id returns sequence 12 again
+
+[9] The conversation continues normally
+    ok  customer holds 1..13 exactly once
+
+[heal] Restore engagehub-chat-service-1
+    $ docker unpause engagehub-chat-service-1
+
+[fence] The resumed instance cannot write for the conversation it lost
+    ok  96395b44266b refused the write: error [], close code 4409
+    ok  nothing was committed through the old owner (head still 13, owner still f957c8ea407d generation 2)
+
+Recovery status
+  failed_instance                    96395b44266b
+  new_owner                          f957c8ea407d
+  owner_generation                   2
+  handover_reason                    lease_expired
+  busy_responses_before_claim        1
+  client_observed_recovery_seconds   14.3
+  acknowledged_before_failure        7
+  replayed_sequences                 [8, 9, 10, 11]
+  resent_and_dropped_by_client       5
+  head_sequence                      13
+  missing_sequences                  []
+  duplicate_messages_shown           0
+Failure and recovery metrics (change during the run, instances that stayed up)
+  engagehub_live_handovers_total{outcome="completed",reason="lease_expired"}                 +1
+  engagehub_live_handovers_total{outcome="started",reason="lease_expired"}                   +1
+  engagehub_live_owner_gap_seconds_bucket{le="+Inf",reason="lease_expired"}                  +1
+  engagehub_live_owner_gap_seconds_bucket{le="120.0",reason="lease_expired"}                 +1
+  engagehub_live_owner_gap_seconds_bucket{le="20.0",reason="lease_expired"}                  +1
+  engagehub_live_owner_gap_seconds_bucket{le="30.0",reason="lease_expired"}                  +1
+  engagehub_live_owner_gap_seconds_bucket{le="300.0",reason="lease_expired"}                 +1
+  engagehub_live_owner_gap_seconds_bucket{le="45.0",reason="lease_expired"}                  +1
+  engagehub_live_owner_gap_seconds_bucket{le="60.0",reason="lease_expired"}                  +1
+  engagehub_live_owner_gap_seconds_count{reason="lease_expired"}                             +1
+  engagehub_live_owner_gap_seconds_sum{reason="lease_expired"}                               +15.2156
+  engagehub_live_ownership_claims_total{result="busy"}                                       +1
+  engagehub_live_ownership_claims_total{result="claimed"}                                    +1
+  engagehub_live_recovery_seconds_bucket{le="+Inf"}                                          +1
+  engagehub_live_recovery_seconds_bucket{le="0.1"}                                           +1
+  engagehub_live_recovery_seconds_bucket{le="0.25"}                                          +1
+  engagehub_live_recovery_seconds_bucket{le="0.5"}                                           +1
+  engagehub_live_recovery_seconds_bucket{le="1.0"}                                           +1
+  engagehub_live_recovery_seconds_bucket{le="10.0"}                                          +1
+  engagehub_live_recovery_seconds_bucket{le="2.0"}                                           +1
+  engagehub_live_recovery_seconds_bucket{le="5.0"}                                           +1
+  engagehub_live_recovery_seconds_count                                                      +1
+  engagehub_live_recovery_seconds_sum                                                        +0.0589118
+  engagehub_live_replayed_messages_total                                                     +4
+
+All steps passed: {"conversation_id": "7c78f873-7234-422f-bd99-e363c89a2eba", "platform": "compose", "mode": "pause", "failed_instance": "96395b44266b", "new_owner": "f957c8ea407d", "owner_generation": 2, "handover_reason": "lease_expired", "busy_responses_before_claim": 1, "client_observed_recovery_seconds": 14.3, "acknowledged_before_failure": 7, "replayed_sequences": [8, 9, 10, 11], "resent_and_dropped_by_client": 5, "head_sequence": 13, "missing_sequences": [], "duplicate_messages_shown": 0, "handover_history": [{"from_pod": "96395b44266b", "to_pod": "f957c8ea407d", "from_generation": 1, "to_generation": 2, "reason": "lease_expired", "state": "handover_completed", "replayed_count": 4, "error": "", "started_at": "2026-12-07T01:00:38.661715+00:00", "completed_at": "2026-12-07T01:00:38.720602+00:00"}], "old_owner_fencing": {"refused": true, "error_codes": [], "close_code": 4409}}
+
+# exit code: 0

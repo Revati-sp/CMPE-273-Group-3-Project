@@ -18,12 +18,16 @@ INTENT_SKILLS = {
 
 def pick_agent(entry: QueueEntry, agents: list[HumanAgent], workload: dict[str, int]) -> HumanAgent | None:
     """Best available agent: language, then specialisation, then load, then longest idle."""
+    # One conversation at a time: an agent with an open offer or an active conversation is not
+    # offered another, so while Alice is busy the next conversation goes to Bob, and when both
+    # are busy (or unavailable) it waits in the queue.
     candidates = [
         a
         for a in agents
         if a.tenant_id == entry.tenant_id
         and a.status == STATUS_AVAILABLE
-        and workload.get(a.id, 0) < a.max_concurrent
+        and getattr(a, "enabled", True) is not False
+        and workload.get(a.id, 0) == 0
         and a.id not in (entry.rejected_by or [])
     ]
     if not candidates:
@@ -47,5 +51,5 @@ def pick_agent(entry: QueueEntry, agents: list[HumanAgent], workload: dict[str, 
 
 def estimate_wait_seconds(position: int, agents: list[HumanAgent], average_handle_seconds: int) -> int:
     """Rough estimate: the conversations ahead divided by the available parallel capacity."""
-    capacity = sum(a.max_concurrent for a in agents if a.status == STATUS_AVAILABLE)
+    capacity = sum(1 for a in agents if a.status == STATUS_AVAILABLE and getattr(a, "enabled", True) is not False)
     return int(position * average_handle_seconds / max(capacity, 1))

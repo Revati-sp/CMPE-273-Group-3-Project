@@ -6,7 +6,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 STATUS_AVAILABLE = "available"
 STATUS_BUSY = "busy"
-STATUS_OFFLINE = "offline"
+STATUS_OFFLINE = "offline"  # shown as "Unavailable"
 
 QUEUE_WAITING = "waiting"
 QUEUE_OFFERED = "offered"
@@ -32,6 +32,11 @@ class HumanAgent(Base):
     skills: Mapped[list] = mapped_column(JSON, default=list)
     max_concurrent: Mapped[int] = mapped_column(Integer, default=3)
     last_assigned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Supervisor-managed: a disabled agent is never offered conversations.
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    email: Mapped[str] = mapped_column(String(254), default="")
+    # Updated while the agent's dashboard is open; "online" means seen recently.
+    last_active_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class QueueEntry(Base):

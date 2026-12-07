@@ -109,7 +109,7 @@ def test_available_agent_receives_offer_and_accept_assigns(client):
     assert view["assigned"][0]["conversation_id"] == "c1" and view["offers"] == []
     state = client.portal.call(client.store.get, "acme", "c1")
     assert state.assigned_agent_id == "agent-acme-alice" and state.workflow_state == "human_active"
-    assert client.kafka.events(AGENT_EVENTS)[0].event_type == EventType.AGENT_ASSIGNED
+    assert EventType.AGENT_ASSIGNED in [e.event_type for e in client.kafka.events(AGENT_EVENTS)]
     assert client.kafka.events(ANALYTICS)
     assert client.kafka.events(NOTIFICATIONS)[0].payload["kind"] == "agent_assigned"
     assert any("has joined" in e.payload["text"] for e in client.kafka.events(CHAT_MESSAGES))
@@ -254,6 +254,7 @@ def test_pick_agent_excludes_unavailable_full_rejected_and_other_tenants():
 
 
 def test_wait_estimate_scales_with_capacity():
-    available = [SimpleNamespace(status="available", max_concurrent=3)]
-    assert estimate_wait_seconds(3, available, 240) == 240
+    # Each available agent takes one conversation at a time.
+    available = [SimpleNamespace(status="available", max_concurrent=3), SimpleNamespace(status="available")]
+    assert estimate_wait_seconds(3, available, 240) == 360
     assert estimate_wait_seconds(3, [], 240) == 720

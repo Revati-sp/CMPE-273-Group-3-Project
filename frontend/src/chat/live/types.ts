@@ -50,7 +50,7 @@ export interface RecoveryStats {
   sessionVersion: number | null;
 }
 
-export type NoticeKind = "replay" | "duplicate" | "recovered" | "handover" | "warning" | "error" | "info";
+export type NoticeKind = "replay" | "duplicate" | "recovered" | "handover" | "warning" | "error" | "info" | "transfer" | "agent";
 
 export interface LiveNotice {
   id: number;

@@ -2,9 +2,18 @@
 
 import asyncio
 import logging
+import re
 
 import httpx
-from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, ROLE_CUSTOMER, Principal, get_principal, issue_token
+from engagehub_common.auth import (
+    ROLE_ADMIN,
+    ROLE_AGENT,
+    ROLE_CUSTOMER,
+    Principal,
+    get_principal,
+    issue_token,
+    require_roles,
+)
 from engagehub_common.config import ServiceSettings
 from engagehub_common.events import EventEnvelope, EventType, new_id, utcnow
 from engagehub_common.logging_setup import correlation_id_var
@@ -31,6 +40,11 @@ DEMO_USERS = (
     ("agent-acme-alice", "acme", "alice@acme.example", "Alice Morgan", ROLE_AGENT),
     ("agent-acme-bob", "acme", "bob@acme.example", "Bob Reyes", ROLE_AGENT),
     ("admin-acme", "acme", "admin@acme.example", "Acme Admin", ROLE_ADMIN),
+    # Mock users for the customer and supervisor sites (the human agents are Alice and Bob). The supervisor is an
+    # admin account: admins already have staff access to every service.
+    ("cust-acme-customer1", "acme", "customer1@acme.example", "Customer One", ROLE_CUSTOMER),
+    ("cust-acme-customer2", "acme", "customer2@acme.example", "Customer Two", ROLE_CUSTOMER),
+    ("admin-acme-supervisor", "acme", "supervisor@acme.example", "Support Supervisor", ROLE_ADMIN),
     ("cust-globex-sam", "globex", "sam@globex.example", "Sam Lindqvist", ROLE_CUSTOMER),
     ("cust-globex-val", "globex", "val@globex.example", "Val Moreno", ROLE_CUSTOMER),
     ("agent-globex-carol", "globex", "carol@globex.example", "Carol Chen", ROLE_AGENT),
@@ -129,6 +143,44 @@ async def register(body: RegisterRequest, request: Request, rt: Runtime = Depend
     await _audit(rt, principal, "user.registered", resource_type="customer")
     await _audit(rt, principal, "customer.created", resource_type="customer")
     return _token_response(user, rt.settings)
+
+
+class AgentAccountRequest(BaseModel):
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=254)
+    name: str = Field(min_length=1, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+
+@router.post("/agents", status_code=201)
+async def create_agent_account(
+    body: AgentAccountRequest,
+    principal: Principal = Depends(require_roles(ROLE_ADMIN)),
+    rt: Runtime = Depends(get_runtime),
+) -> dict:
+    """A supervisor (admin) provisions a human-agent sign-in in their own tenant. The ID is
+    derived from the email, so the human-agent profile can use the same one."""
+    email = body.email.lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", email.split("@", 1)[0]).strip("-") or new_id()[:8]
+    user_id = f"agent-{principal.tenant_id}-{slug}"
+    password_hash = await asyncio.to_thread(hash_password, body.password)
+    async with rt.db.session() as session:
+        clash = await session.scalar(
+            select(User).where((User.id == user_id) | ((User.tenant_id == principal.tenant_id) & (User.email == email)))
+        )
+        if clash is not None:
+            raise HTTPException(409, "an account with this email already exists")
+        session.add(
+            User(
+                id=user_id,
+                tenant_id=principal.tenant_id,
+                email=email,
+                name=body.name,
+                role=ROLE_AGENT,
+                password_hash=password_hash,
+            )
+        )
+    await _audit(rt, principal, "user.created", resource_type="agent", created_user_id=user_id)
+    return {"id": user_id, "tenant_id": principal.tenant_id, "email": email, "name": body.name, "role": ROLE_AGENT}
 
 
 @router.post("/login")

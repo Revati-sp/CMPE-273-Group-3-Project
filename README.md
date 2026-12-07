@@ -480,7 +480,11 @@ docker compose up --build -d
 
 | URL | What |
 |---|---|
-| http://localhost:18080 | Frontend (sign in as `dana@acme.example`, password `engagehub-demo`, then open **Session recovery → Reply stream replay demo**, at `/classic/replay-demo`) |
+| http://localhost:18080 | Choose a site: customer, human agent or supervisor ([docs/support-portals.md](docs/support-portals.md)) |
+| http://localhost:18080/customer | Customer site (`customer1@acme.example`, `customer2@acme.example`) |
+| http://localhost:18080/human-agent/login | Human-agent site (`alice@acme.example`, `bob@acme.example`) |
+| http://localhost:18080/supervisor | Supervisor console (`supervisor@acme.example`); all mock accounts use the password `engagehub-demo` |
+| http://localhost:18080/overview | Platform console (sign in as `dana@acme.example`, then open **Session recovery → Reply stream replay demo**, at `/classic/replay-demo`) |
 | ws://localhost:18080/ws/customer/conversation-123 | Customer WebSocket |
 | http://localhost:18080/api/chat/… | Chat Service REST API |
 | localhost:19092-19094 | Kafka brokers, for host tools |

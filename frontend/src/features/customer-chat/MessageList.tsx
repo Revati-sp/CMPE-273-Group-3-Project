@@ -49,7 +49,12 @@ function MessageItem({ message, demo }: { message: LiveMessage; demo: boolean })
 }
 
 /** The conversation, in sequence order, as a polite live region that follows new messages. */
-export function MessageList({ messages, demo, typing }: { messages: LiveMessage[]; demo: boolean; typing: { senderName: string } | null }) {
+export function MessageList({ messages, demo, typing, emptyText = "Say hello, or pick one of the quick phrases below." }: {
+  messages: LiveMessage[];
+  demo: boolean;
+  typing: { senderName: string } | null;
+  emptyText?: string;
+}) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
     end.current?.scrollIntoView?.({ block: "end" });
@@ -57,7 +62,7 @@ export function MessageList({ messages, demo, typing }: { messages: LiveMessage[
   return (
     <div className="eh-chat__scroll">
       {messages.length === 0 ? (
-        <EmptyState icon="chat" title="No messages yet">Say hello, or pick one of the quick phrases below.</EmptyState>
+        <EmptyState icon="chat" title="No messages yet">{emptyText}</EmptyState>
       ) : (
         <ol className="eh-msgs" role="log" aria-live="polite" aria-label="Conversation messages">
           {messages.map((message) => <MessageItem key={message.key} message={message} demo={demo} />)}

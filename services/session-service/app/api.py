@@ -13,9 +13,9 @@ from engagehub_common.service import Runtime, get_runtime
 from engagehub_common.topics import ANALYTICS
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
-from app.models import Conversation
+from app.models import Conversation, TranscriptMessage
 
 router = APIRouter()
 
@@ -71,8 +71,40 @@ async def list_conversations(
     if status:
         query = query.where(Conversation.status == status)
     async with rt.db.session() as session:
-        rows = await session.scalars(query.order_by(Conversation.updated_at.desc()).limit(limit))
-        return [_to_dict(c, principal) for c in rows]
+        rows = list(await session.scalars(query.order_by(Conversation.updated_at.desc()).limit(limit)))
+        last = await _last_messages(session, principal.tenant_id, [c.id for c in rows])
+        return [{**_to_dict(c, principal), "last_message": last.get(c.id)} for c in rows]
+
+
+async def _last_messages(session, tenant_id: str, conversation_ids: list[str]) -> dict[str, dict]:
+    """The newest stored message of each conversation: what the supervisor's queue shows."""
+    if not conversation_ids:
+        return {}
+    newest = (
+        select(TranscriptMessage.conversation_id, func.max(TranscriptMessage.sequence_number).label("seq"))
+        .where(TranscriptMessage.tenant_id == tenant_id, TranscriptMessage.conversation_id.in_(conversation_ids))
+        .group_by(TranscriptMessage.conversation_id)
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(TranscriptMessage).join(
+            newest,
+            (TranscriptMessage.conversation_id == newest.c.conversation_id)
+            & (TranscriptMessage.sequence_number == newest.c.seq),
+        )
+    )
+    out = {}
+    for message in rows:
+        payload = (message.envelope or {}).get("payload", {})
+        sender = payload.get("sender") or {}
+        out[message.conversation_id] = {
+            "text": str(payload.get("text", ""))[:300],
+            "sender_type": sender.get("type", ""),
+            "sender_name": sender.get("name", ""),
+            "sequence_number": message.sequence_number,
+            "timestamp": (message.envelope or {}).get("timestamp"),
+        }
+    return out
 
 
 @router.get("/conversations/{conversation_id}")

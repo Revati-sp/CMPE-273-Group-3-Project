@@ -25,6 +25,8 @@ router = APIRouter()
 DEMO_CUSTOMERS = (
     ("cust-acme-dana", "acme", "Dana Whitfield", "standard", "en"),
     ("cust-acme-vic", "acme", "Vic Sandoval", "vip", "en"),
+    ("cust-acme-customer1", "acme", "Customer One", "standard", "en"),
+    ("cust-acme-customer2", "acme", "Customer Two", "vip", "en"),
     ("cust-globex-sam", "globex", "Sam Lindqvist", "standard", "en"),
     ("cust-globex-val", "globex", "Val Moreno", "vip", "es"),
 )

@@ -2,7 +2,7 @@ import type { LiveChatSnapshot } from "../../chat/live/types";
 import { ConnectionIndicator } from "../../components/status/ConnectionIndicator";
 import { Card } from "../../components/ui/Card";
 
-const NOTICE_TONE = { replay: "info", duplicate: "info", recovered: "success", handover: "warning", warning: "warning", error: "danger", info: "neutral" } as const;
+const NOTICE_TONE = { replay: "info", duplicate: "info", recovered: "success", handover: "warning", warning: "warning", error: "danger", info: "neutral", transfer: "warning", agent: "success" } as const;
 
 /** Where the session stands: owner pod, version, cursor, replay and duplicate counts. */
 export function SessionStatePanel({ snapshot }: { snapshot: LiveChatSnapshot }) {

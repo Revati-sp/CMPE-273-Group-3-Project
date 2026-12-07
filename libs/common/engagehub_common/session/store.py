@@ -288,6 +288,19 @@ class SessionStore:
     async def worker_stopped(self, agent_type: str, instance: str) -> None:
         await self.redis.zrem(self._workers_key(), f"{agent_type}|{instance}")
 
+    async def worker_heartbeats(self, ttl_seconds: int) -> dict[str, dict]:
+        """Per agent type: live replicas and the newest heartbeat (epoch seconds), live or not."""
+        cutoff = utcnow().timestamp() - ttl_seconds
+        out: dict[str, dict] = {}
+        for member, score in await self.redis.zrange(self._workers_key(), 0, -1, withscores=True):
+            agent_type = member.split("|", 1)[0]
+            entry = out.setdefault(agent_type, {"live_workers": 0, "last_heartbeat": None})
+            if score >= cutoff:
+                entry["live_workers"] += 1
+            if entry["last_heartbeat"] is None or score > entry["last_heartbeat"]:
+                entry["last_heartbeat"] = score
+        return out
+
     async def live_workers(self, ttl_seconds: int) -> dict[str, int]:
         cutoff = utcnow().timestamp() - ttl_seconds
         members = await self.redis.zrangebyscore(self._workers_key(), cutoff, "+inf")

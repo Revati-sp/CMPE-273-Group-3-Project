@@ -12,7 +12,7 @@ from engagehub_common.session.store import SessionStore
 from engagehub_common.topics import ESCALATIONS
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.models import Base, HumanAgent, InternalNote
 from app.service import QueueService
@@ -20,6 +20,7 @@ from app.service import QueueService
 router = APIRouter()
 agent_only = require_roles(ROLE_AGENT)
 staff = require_roles(ROLE_AGENT, ROLE_ADMIN)
+supervisor = require_roles(ROLE_ADMIN)  # supervisors sign in with admin accounts
 
 DEMO_AGENTS = (
     ("agent-acme-alice", "acme", "Alice Morgan", ["en"], ["products", "orders", "returns"]),
@@ -49,6 +50,26 @@ class EscalateRequest(BaseModel):
     reason: str = Field(default="", max_length=500)
 
 
+class AgentCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    name: str = Field(min_length=1, max_length=128)
+    email: str = Field(default="", max_length=254)
+    languages: list[str] = Field(default_factory=lambda: ["en"], max_length=10)
+    skills: list[str] = Field(default_factory=list, max_length=20)
+
+
+class AgentUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    email: str | None = Field(default=None, max_length=254)
+    languages: list[str] | None = Field(default=None, max_length=10)
+    skills: list[str] | None = Field(default=None, max_length=20)
+    enabled: bool | None = None
+
+
+class SupervisorTransferRequest(BaseModel):
+    note: str = Field(default="", max_length=1000)  # shown to the agent who takes the conversation
+
+
 def queue(request: Request) -> QueueService:
     return request.app.state.queue
 
@@ -58,13 +79,31 @@ async def list_agents(principal: Principal = Depends(staff), q: QueueService = D
     return await q.list_agents(principal.tenant_id)
 
 
+@router.post("/agents", status_code=201)
+async def create_agent(
+    body: AgentCreate, principal: Principal = Depends(supervisor), q: QueueService = Depends(queue)
+) -> dict:
+    """A supervisor adds a human agent profile. The sign-in account is created by auth-service."""
+    return await q.create_agent(principal, body.model_dump())
+
+
+@router.patch("/agents/{agent_id}")
+async def update_agent(
+    agent_id: str, body: AgentUpdate, principal: Principal = Depends(supervisor), q: QueueService = Depends(queue)
+) -> dict:
+    """Edit an agent, or enable or disable one. Availability stays the agent's own choice."""
+    return await q.update_agent(principal, agent_id, body.model_dump(exclude_none=True))
+
+
 @router.get("/agents/me")
 async def me(principal: Principal = Depends(agent_only), q: QueueService = Depends(queue)) -> dict:
     agent = await q.get_or_create_agent(principal)
+    await q.touch(principal)
     return {
         "id": agent.id,
         "name": agent.name,
         "status": agent.status,
+        "enabled": agent.enabled is not False,
         "languages": agent.languages,
         "skills": agent.skills,
     }
@@ -78,8 +117,29 @@ async def set_status(
     return {"id": agent.id, "status": agent.status}
 
 
+@router.get("/queue/overview")
+async def queue_overview(principal: Principal = Depends(supervisor), q: QueueService = Depends(queue)) -> dict:
+    """The whole tenant's queue (waiting, offered and assigned), for the supervisor console."""
+    return await q.overview(principal.tenant_id)
+
+
+@router.post("/conversations/{conversation_id}/takeover", status_code=202)
+async def supervisor_transfer(
+    conversation_id: str,
+    request: Request,
+    body: SupervisorTransferRequest | None = None,
+    principal: Principal = Depends(supervisor),
+    q: QueueService = Depends(queue),
+) -> dict:
+    """A supervisor transfers a conversation from the virtual agents to a human agent."""
+    note = (body.note if body else "") or "Transferred to a human agent by a supervisor."
+    return await q.supervisor_transfer(principal, conversation_id, note, request.state.correlation_id)
+
+
 @router.get("/queue")
 async def view_queue(principal: Principal = Depends(staff), q: QueueService = Depends(queue)) -> dict:
+    if principal.role == ROLE_AGENT:
+        await q.touch(principal)
     return await q.view_queue(principal)
 
 
@@ -196,6 +256,27 @@ async def conversation_context(conversation_id: str, request: Request, principal
     }
 
 
+# Columns added after the first release. create_all() does not alter existing tables, so a
+# database created by an older build gets them here (PostgreSQL only; SQLite tests start empty).
+UPGRADES = (
+    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE",
+    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS email VARCHAR(254) NOT NULL DEFAULT ''",
+    "ALTER TABLE human_agents ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMP WITH TIME ZONE",
+    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS handoff JSON",
+    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS handler VARCHAR(64) NOT NULL DEFAULT ''",
+    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS frustrated BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE queue_entries ADD COLUMN IF NOT EXISTS timed_out BOOLEAN NOT NULL DEFAULT FALSE",
+)
+
+
+async def upgrade_schema(rt: Runtime) -> None:
+    if rt.db.dialect != "postgresql":
+        return
+    async with rt.db.session() as session:
+        for statement in UPGRADES:
+            await session.execute(text(statement))
+
+
 async def seed_agents(rt: Runtime) -> None:
     async with rt.db.session() as session:
         for agent_id, tenant, name, languages, skills in DEMO_AGENTS:
@@ -209,7 +290,7 @@ async def seed_agents(rt: Runtime) -> None:
                     "status": "offline",
                     "languages": languages,
                     "skills": skills,
-                    "max_concurrent": 3,
+                    "max_concurrent": 1,
                 },
             )
 
@@ -219,6 +300,7 @@ def create_app(runtime: Runtime | None = None, history=None, http: httpx.AsyncCl
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
         await rt.db.create_schema(Base)
+        await upgrade_schema(rt)
         if settings.seed_demo_data:
             await seed_agents(rt)
         store = SessionStore(rt.redis, settings.session_ttl_seconds)

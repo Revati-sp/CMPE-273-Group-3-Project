@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 
+from engagehub_common.agent_stats import AgentStats
 from engagehub_common.events import EventEnvelope, EventType, agent_response_event, derive_event_id, sender, utcnow
 from engagehub_common.handoff import build_handoff
 from engagehub_common.llm import LLMProvider
@@ -22,7 +23,7 @@ from engagehub_common.service import Runtime
 from engagehub_common.session.history import HistoryClient, HistoryUnavailable
 from engagehub_common.session.log import ConversationLog
 from engagehub_common.session.store import WORKFLOW_VIRTUAL, WORKFLOW_WAITING_HUMAN, SessionStore
-from engagehub_common.topics import AGENT_RESPONSES, ESCALATIONS, agent_task_topic
+from engagehub_common.topics import AGENT_EVENTS, AGENT_RESPONSES, ESCALATIONS, agent_task_topic
 
 from app.agents import AgentReply, AgentTask, VirtualAgent
 from app.clients import DependencyUnavailable
@@ -49,6 +50,7 @@ class AgentWorker:
         self.llm = llm
         self.service = runtime.settings.service_name
         self.log = ConversationLog(store, producer, self.service, restore=history.restore_session)
+        self.stats = AgentStats(runtime.redis)
 
     async def handle_task(self, event: EventEnvelope, record: Record) -> None:
         if event.event_type != EventType.AGENT_TASK:
@@ -58,9 +60,14 @@ class AgentWorker:
         if await self._redelivered(event.event_id):
             AGENT_TASKS_RETRIED.labels(agent_type).inc()
         started = time.perf_counter()
+        await self.stats.task_started(agent_type)
         try:
             outcome = await self._handle_task(event, record)
         except Exception as exc:
+            await self.stats.task_finished(
+                event.tenant_id, agent_type, event.conversation_id or "", ok=False,
+                response_ms=(time.perf_counter() - started) * 1000,
+            )  # fmt: skip
             # Counted per attempt: the consumer runner retries, then dead-letters.
             AGENT_TASKS_FAILED.labels(agent_type, type(exc).__name__).inc()
             log.warning(
@@ -71,6 +78,10 @@ class AgentWorker:
         finally:
             AGENT_PROCESSING_SECONDS.labels(agent_type).observe(time.perf_counter() - started)
         AGENT_TASKS_PROCESSED.labels(agent_type, outcome).inc()
+        await self.stats.task_finished(
+            event.tenant_id, agent_type, event.conversation_id or "", ok=outcome != "skipped",
+            response_ms=(time.perf_counter() - started) * 1000,
+        )  # fmt: skip
         log.info("agent task processed", extra=self._task_fields(event, outcome=outcome))
 
     async def _handle_task(self, event: EventEnvelope, _record: Record) -> str:
@@ -203,6 +214,27 @@ class AgentWorker:
                 source_message_id=task.payload["source_message_id"],
             ),
         )
+        key = f"virtual-agent-response:{sequenced.message_id}"
+        await self.producer.publish(
+            AGENT_EVENTS,
+            EventEnvelope(
+                event_id=derive_event_id(task.event_id, "virtual-agent-response-created"),
+                event_type=EventType.VIRTUAL_AGENT_RESPONSE_CREATED,
+                conversation_id=task.conversation_id,
+                tenant_id=task.tenant_id,
+                customer_id=task.customer_id,
+                correlation_id=task.correlation_id,
+                producer_service=self.service,
+                payload={
+                    "agent": self.agent.agent_type,
+                    "agent_name": self.agent.display_name,
+                    "message_id": sequenced.message_id,
+                    "source_message_id": task.payload["source_message_id"],
+                    "escalate_reason": reply.escalate_reason,
+                    "idempotency_key": key,
+                },
+            ),
+        )
 
     async def handle_escalation(self, event: EventEnvelope, _record: Record) -> None:
         """Supervisor: summarise the conversation and hand it to the human queue."""
@@ -213,13 +245,16 @@ class AgentWorker:
             return  # A handoff already happened for an earlier escalation.
         summary = await self._summarize(event)
         await self.store.update(event.tenant_id, event.conversation_id, workflow_state=WORKFLOW_WAITING_HUMAN)
+        await self.stats.escalated(
+            event.tenant_id, event.payload.get("agent") or "supervisor", event.conversation_id or ""
+        )
         await self.log.append(
             tenant_id=event.tenant_id,
             conversation_id=event.conversation_id,
             customer_id=event.customer_id,
             event_type=EventType.SYSTEM_MESSAGE,
             payload={
-                "text": "I'm connecting you with a human support agent who will have the full context.",
+                "text": transfer_message(event.payload.get("reason", "")),
                 "sender": sender("virtual_agent", "supervisor", "Supervisor"),
             },
             idempotency_key=f"handoff:{event.event_id}",
@@ -283,6 +318,27 @@ class AgentWorker:
             for m in messages
         ]
         return await self.llm.summarize(transcript)
+
+
+TRANSFER_TEXT = "I’m transferring your conversation to a human support agent."
+
+
+def transfer_message(reason: str) -> str:
+    """What the customer reads when a virtual agent hands the conversation to a person.
+
+    Every variant contains TRANSFER_TEXT, so the customer always sees the same sentence."""
+    kind = reason.split(":")[0]
+    if kind == "unsupported_request":
+        lead = "That’s outside what our virtual assistants can help with."
+    elif kind in ("uncertainty", "repeated_failure"):
+        lead = "Sorry, I wasn’t able to understand your request."
+    elif kind == "supervisor_decision":
+        lead = "A support supervisor has asked a person to take over."
+    elif kind == "customer_request":
+        lead = "Of course."
+    else:
+        lead = "This needs a person’s attention."
+    return f"{lead} {TRANSFER_TEXT}"
 
 
 async def heartbeat_loop(store: SessionStore, agent_type: str, instance: str, interval: float) -> None:

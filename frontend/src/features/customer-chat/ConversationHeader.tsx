@@ -43,7 +43,14 @@ export function ConversationHeader({ snapshot, customerName, tenantName, convers
           <dt>Conversation</dt>
           <dd className="eh-mono" title={conversationId}>{conversationId}</dd>
           <dt>Current agent</dt>
-          <dd>{agent}</dd>
+          <dd className="eh-row eh-wrap">
+            <span>{agent}</span>
+            {workflowState !== "waiting_human" && workflowState !== "resolved" && (
+              <StatusBadge tone={workflowState === "human_active" ? "success" : "info"} dot={false}>
+                {workflowState === "human_active" ? "Human Agent" : "Virtual Agent"}
+              </StatusBadge>
+            )}
+          </dd>
           <dt>Status</dt>
           <dd><StatusBadge tone={status.tone}>{status.label}</StatusBadge></dd>
           <dt>Connection</dt>

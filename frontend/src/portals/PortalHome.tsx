@@ -2,71 +2,108 @@ import { Link } from "react-router-dom";
 import { Logo } from "../components/layout/Logo";
 import { Icon } from "../components/icons/Icon";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { MOCK_PASSWORD, PORTAL_LIST } from "./portals";
+import { PORTAL_LIST } from "./portals";
 import "./portals.css";
 
-const PREVIEW = [
-  { who: "Dana, a customer", text: "Where is order 1001?" },
-  { who: "Order specialist", text: "It was delivered. Tracking number TRK-ACME-1001." },
-  { who: "Dana", text: "I also want to return it." },
-  { who: "Returns specialist", text: "I can start that return for the same order." },
-  { who: "Dana", text: "This is unacceptable. Get me a manager." },
-  { who: "EngageHub", text: "Alice from the support team has joined this chat." },
+const CAPABILITIES = [
+  {
+    title: "Conversations that continue",
+    text: "If the server holding a chat stops, another one picks it up. The customer keeps their place in the thread.",
+  },
+  {
+    title: "Each business stays private",
+    text: "Several companies run on one platform. A customer of one business cannot see another business’s orders.",
+  },
+  {
+    title: "The right specialist",
+    text: "Each message goes to one specialist: orders, returns, or a person. A human can join the same conversation.",
+  },
+  {
+    title: "Capacity when the line grows",
+    text: "Work is shared across copies of each service, and the desk can add capacity as more customers arrive.",
+  },
 ];
 
-/** The front door: what the product does, then a door into each site. */
+const PREVIEW = [
+  { who: "Customer", text: "Where is order 1001?" },
+  { who: "Orders", text: "It was delivered. Tracking number TRK-ACME-1001." },
+  { who: "Customer", text: "I also want to return it." },
+  { who: "Returns", text: "I can start that return on the same order." },
+  { who: "Customer", text: "This is unacceptable. Get me a manager." },
+  { who: "EngageHub", text: "A support specialist has joined this chat." },
+];
+
+/** Product front door. Sign-in lives on the next page. */
 export function PortalHome() {
   useDocumentTitle("EngageHub");
   return (
     <div className="eh-portal-home">
-      <header className="eh-portal-home__header">
+      <header className="eh-product__bar">
         <Logo tagline />
+        <Link to="/customer" className="eh-btn eh-btn--primary">Open the customer desk</Link>
       </header>
-      <main className="eh-portal-home__main">
-        <h1 className="eh-portal-home__title">One help desk for two stores.</h1>
-        <p className="eh-portal-home__lead">
-          A customer types one sentence. EngageHub gives that sentence to one specialist: orders, returns, or a human.
-          Acme Outdoors and Globex Electronics share the desk, and a customer from one store cannot see the other store’s orders.
-        </p>
-        <section className="eh-preview" aria-labelledby="preview-title">
-          <div>
-            <h2 id="preview-title">A conversation, before you sign in</h2>
-            <p>This is the path a shopper walks. Nothing here requires an account.</p>
-            <ol className="eh-preview__steps">
-              <li>Ask where an order is.</li>
-              <li>Ask to return it. The desk still knows which order “it” means.</li>
-              <li>Ask for a person. A human joins the same chat.</li>
-            </ol>
+      <main>
+        <section className="eh-product__hero">
+          <p className="eh-product__kicker">Customer engagement platform</p>
+          <h1>Support that stays up for every business you run.</h1>
+          <p className="eh-product__lead">
+            EngageHub is the desk your customers talk to. The right specialist answers, each business keeps its own
+            customers and orders, and the conversation continues if a server fails.
+          </p>
+          <div className="eh-product__actions">
+            <Link to="/customer" className="eh-btn eh-product__cta">Open the customer desk</Link>
+            <Link to="/human-agent/dashboard" className="eh-product__textlink">Agent workspace</Link>
+            <Link to="/supervisor" className="eh-product__textlink">Supervisor console</Link>
           </div>
-          <ol className="eh-preview__chat">
-            {PREVIEW.map((line) => (
-              <li key={line.text}>
-                <span>{line.who}</span>
-                <p>{line.text}</p>
+        </section>
+
+        <section className="eh-product__section" aria-labelledby="capabilities-title">
+          <h2 id="capabilities-title">What the desk guarantees</h2>
+          <ul className="eh-product__caps">
+            {CAPABILITIES.map((item) => (
+              <li key={item.title}>
+                <h3>{item.title}</h3>
+                <p>{item.text}</p>
               </li>
             ))}
-          </ol>
+          </ul>
         </section>
-        <h2 className="eh-portal-home__title eh-portal-home__title--next">Step in when you are ready</h2>
-        <p className="eh-portal-home__lead">
-          Customers, human agents and supervisors each have their own site. Sign-in is on the next page.
-        </p>
-        <ul className="eh-portal-home__grid">
-          {PORTAL_LIST.map((portal) => (
-            <li key={portal.id}>
-              <Link to={portal.base} className={`eh-portal-card eh-portal--${portal.id}`}>
-                <span className="eh-portal-card__icon" aria-hidden="true"><Icon name={portal.icon} size={26} /></span>
-                <span className="eh-portal-card__name">{portal.name}</span>
-                <span className="eh-portal-card__text">{portal.description}</span>
-                <span className="eh-portal-card__go">Continue <Icon name="send" size={14} /></span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-        <p className="eh-muted eh-small">
-          Demo accounts, including the password <code>{MOCK_PASSWORD}</code>, are listed on each sign-in page. The platform console
-          is at <Link to="/overview">/overview</Link>.
-        </p>
+
+        <section className="eh-product__section eh-product__section--band" aria-labelledby="preview-title">
+          <div className="eh-product__split">
+            <div>
+              <h2 id="preview-title">One conversation, from question to a person</h2>
+              <p>
+                A customer asks about an order, then a return, then a manager. EngageHub keeps that as one thread and
+                hands it to the specialist who should answer.
+              </p>
+            </div>
+            <ol className="eh-product__thread">
+              {PREVIEW.map((line) => (
+                <li key={line.text}>
+                  <span>{line.who}</span>
+                  <p>{line.text}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        <section className="eh-product__section" aria-labelledby="desks-title">
+          <h2 id="desks-title">Three desks, one platform</h2>
+          <ul className="eh-portal-home__grid">
+            {PORTAL_LIST.map((portal) => (
+              <li key={portal.id}>
+                <Link to={portal.base} className={`eh-portal-card eh-portal--${portal.id}`}>
+                  <span className="eh-portal-card__icon" aria-hidden="true"><Icon name={portal.icon} size={26} /></span>
+                  <span className="eh-portal-card__name">{portal.name}</span>
+                  <span className="eh-portal-card__text">{portal.description}</span>
+                  <span className="eh-portal-card__go">Open <Icon name="send" size={14} /></span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
       </main>
     </div>
   );

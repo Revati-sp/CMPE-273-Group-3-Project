@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, require_roles, verify_token
+from engagehub_common.auth import ROLE_CUSTOMER, Principal, TokenError, authenticate, require_roles
 from engagehub_common.config import ServiceSettings
 from engagehub_common.conversation_events import ConversationEvent
 from engagehub_common.events import new_id
@@ -106,11 +106,10 @@ async def chat_socket(websocket: WebSocket) -> None:
     """The first frame must be ``hello``. Tokens are not put in URLs, which get logged."""
     await websocket.accept()
     core: ChatCore = websocket.app.state.core
-    settings: ServiceSettings = websocket.app.state.settings
     try:
         raw = await asyncio.wait_for(websocket.receive_json(), timeout=HELLO_TIMEOUT_SECONDS)
         hello = HelloFrame.model_validate(raw)
-        principal = verify_token(settings.jwt_secret, hello.token, settings.jwt_algorithm)
+        principal = await authenticate(websocket.app, hello.token)
     except (TimeoutError, ValidationError, TokenError, ValueError, KeyError, WebSocketDisconnect):
         await _close_quietly(websocket, CLOSE_UNAUTHORIZED, "authentication required")
         return

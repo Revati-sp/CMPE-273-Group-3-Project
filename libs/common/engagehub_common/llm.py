@@ -177,6 +177,16 @@ def _clip(text: str, limit: int = 140) -> str:
 
 
 def get_llm_provider(name: str = "rules") -> LLMProvider:
+    """LLM_PROVIDER: "rules" (built in, deterministic) or "package.module:Name", a class or
+    factory called with no arguments that returns an :class:`LLMProvider`."""
     if name == "rules":
         return RuleBasedProvider()
+    from engagehub_common.plugins import build, is_object_path
+
+    if is_object_path(name):
+        provider = build(name)
+        for method in ("classify", "summarize"):
+            if not callable(getattr(provider, method, None)):
+                raise TypeError(f"{name} does not implement LLMProvider.{method}")
+        return provider
     raise ValueError(f"unknown LLM provider: {name}")

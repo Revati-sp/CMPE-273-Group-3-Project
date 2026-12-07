@@ -8,7 +8,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 
-from engagehub_common.auth import ROLE_ADMIN, Principal, TokenError, get_principal, verify_token
+from engagehub_common.auth import ROLE_ADMIN, Principal, TokenError, authenticate, get_principal
 from engagehub_common.auth import ROLE_CUSTOMER as PRINCIPAL_CUSTOMER
 from engagehub_common.events import new_id
 from engagehub_common.logging_setup import bind_event_context
@@ -234,7 +234,7 @@ async def serve(websocket: WebSocket, endpoint: str, tenant_id: str, conversatio
         return
     try:
         first = parse_first(parse_json(text))
-        principal = verify_token(settings.jwt_secret, first.token, settings.jwt_algorithm)
+        principal = await authenticate(websocket.app, first.token)
     except ProtocolError as exc:
         code = CLOSE_UNAUTHORIZED if exc.code == "unauthorized" else CLOSE_BAD_REQUEST
         await refuse(code, exc.code, exc.detail)

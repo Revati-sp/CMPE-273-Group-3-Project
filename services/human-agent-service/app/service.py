@@ -25,6 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assignment import estimate_wait_seconds, pick_agent
+from app.handoff_forwarding import build_forwarder
 from app.models import (
     OPEN_STATES,
     QUEUE_ASSIGNED,
@@ -61,6 +62,7 @@ class QueueService:
         self.log = conversation_log
         self.settings = runtime.settings
         self.presence = Presence(runtime.redis, runtime.settings.human_agent_heartbeat_ttl_seconds)
+        self.forwarder = build_forwarder(runtime.settings)  # HUMAN_HANDOFF_PROVIDER
 
     # Handoff intake from Kafka
     async def handle_event(self, event: EventEnvelope, _record: Record) -> None:
@@ -77,7 +79,7 @@ class QueueService:
                     QueueEntry.status.in_(OPEN_STATES),
                 )
             )
-            if already_open is not None:
+            if already_open is not None and already_open != event.event_id:
                 return  # a second escalation of a conversation that is already queued or assigned
             created = await self.db.insert_ignore(
                 session,
@@ -105,12 +107,15 @@ class QueueService:
                     "timed_out": False,
                 },
             )
-            if not created:
-                return
-            await self._publish_summary(event, handoff)
-            await self._dispatch(session, event.tenant_id)
-            position, wait = await self._queue_position(session, event.tenant_id, event.event_id)
-        await self._announce_wait(event, position, wait)
+            if created:
+                await self._publish_summary(event, handoff)
+                await self._dispatch(session, event.tenant_id)
+                position, wait = await self._queue_position(session, event.tenant_id, event.event_id)
+        if created:
+            await self._announce_wait(event, position, wait)
+        # Also on a redelivery (created is False): an earlier attempt may have stored the entry
+        # and then failed to reach the external helpdesk. The receiver drops repeats by event ID.
+        await self.forwarder.forward(event, handoff)
 
     async def _publish_summary(self, event: EventEnvelope, handoff: dict) -> None:
         key = f"handoff-summary:{event.event_id}"

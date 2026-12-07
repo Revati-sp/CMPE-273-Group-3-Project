@@ -41,6 +41,28 @@ class ServiceSettings(BaseSettings):
     tenant_service_url: str = "http://tenant-service:8000"
     agent_orchestrator_url: str = "http://agent-orchestrator:8000"
     chat_service_url: str = "http://chat-service:8000"
+
+    # Pluggable providers (engagehub_common/plugins.py): a built-in name or "package.module:Name".
+    # Token verification after EngageHub's own HS256 tokens: "" (none), "introspection" (RFC 7662).
+    auth_provider: str = ""
+    auth_introspection_url: str = ""
+    auth_introspection_client_id: str = ""
+    auth_introspection_client_secret: str = ""
+    auth_tenant_claim: str = "tenant_id"
+    auth_role_claim: str = "role"
+    auth_cache_seconds: int = 30
+    # Notifications: "local" (records only), "webhook" (signed POST) or "package.module:Name".
+    notification_provider: str = "local"
+    notification_webhook_url: str = ""
+    notification_webhook_secret: str = ""
+    # Product and order data for the virtual agents: "http" (the product and order services, or
+    # any system serving the same REST contract at PRODUCT_/ORDER_SERVICE_URL) or "package.module:Name".
+    domain_provider: str = "http"
+    # Human support: "builtin" (the EngageHub queue only), "webhook" (also forward each handoff
+    # to an external helpdesk) or "package.module:Name".
+    human_handoff_provider: str = "builtin"
+    human_handoff_webhook_url: str = ""
+    human_handoff_webhook_secret: str = ""
     demo_password: str = "engagehub-demo"
 
     agent_type: str = ""  # virtual-agent-service: which specialised agent this worker runs

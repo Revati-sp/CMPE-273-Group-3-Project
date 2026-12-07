@@ -1,0 +1,15 @@
+recorded_at 2026-12-07T08:46:47Z
+url http://3.143.9.148/
+region us-east-2
+instance i-0416b6bebf93b1a5b
+type m7i-flex.large
+note The free plan rejects instance types that are not free-tier eligible. This is the largest allowed type: 2 vCPU, 8 GiB. Swap was unused after startup.
+
+gateway_healthz 200
+home 200
+frontend_bundle no localhost sign-in address, so the page is the password form
+dana_login 200
+dana_ORD-1001 200 delivered
+dana_ORD-2001 404
+
+Kafka, Redis, Postgres, Grafana, Jaeger, and Keycloak are not published. Only port 80 on the gateway is open to the internet.

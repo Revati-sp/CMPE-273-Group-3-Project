@@ -1,5 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { api, type Session, type Tenant } from "../api";
+import { STORAGE_KEY } from "../auth/AuthContext";
+import { oidcEnabled } from "../auth/oidc";
+import { SsoSignIn } from "../auth/SsoSignIn";
 import { Logo } from "../components/layout/Logo";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "../components/ui/Button";
@@ -11,10 +14,15 @@ const DEMO_ACCOUNTS: Record<string, [string, string][]> = {
   globex: [["Customer", "sam@globex.example"], ["VIP customer", "val@globex.example"], ["Agent", "carol@globex.example"], ["Agent", "dave@globex.example"], ["Admin", "admin@globex.example"]],
 };
 
+const CONSOLE_ACCOUNTS = Object.entries(DEMO_ACCOUNTS).flatMap(([tenant, rows]) =>
+  rows.map(([role, email]) => ({ email, label: `${tenant} · ${role}` })),
+);
+
 /**
- * Sign in or register against the real backend (POST /api/auth/login, /api/auth/register).
- * "Explore in demo mode" needs no backend; it is offered prominently when the backend cannot
- * be reached.
+ * Sign in. With a sign-in service configured, this continues there (Authorization Code + PKCE)
+ * and the password is typed on that page. Otherwise it uses POST /api/auth/login and
+ * /api/auth/register. "Explore in demo mode" needs no backend; it is offered prominently when
+ * the backend cannot be reached.
  */
 export function Login({ onLogin, onDemo, preferredTenant = "" }: { onLogin: (session: Session) => void; onDemo: (tenantId?: string) => void; preferredTenant?: string }) {
   const [tenants, setTenants] = useState<Tenant[]>([]);
@@ -71,6 +79,11 @@ export function Login({ onLogin, onDemo, preferredTenant = "" }: { onLogin: (ses
               Start it with <code>docker compose up</code>, or explore the interface in demo mode with simulated data.
             </Alert>
           )}
+          {oidcEnabled() ? (
+            <Card title="Sign in" subtitle={<>Continues to the EngageHub sign-in service. The demo password there is <code>engagehub-demo</code>.</>}>
+              <SsoSignIn storageKey={STORAGE_KEY} returnTo="/overview" accounts={CONSOLE_ACCOUNTS} />
+            </Card>
+          ) : (
           <Card title={mode === "login" ? "Sign in" : "Create an account"} subtitle="Use your EngageHub account">
             <form className="eh-stack" onSubmit={submit}>
               <SelectField label="Business" value={tenantId} onChange={(e) => setTenantId(e.target.value)} required disabled={tenants.length === 0}>
@@ -95,10 +108,11 @@ export function Login({ onLogin, onDemo, preferredTenant = "" }: { onLogin: (ses
               </Button>
             </form>
           </Card>
+          )}
           <Card title="Explore without a backend" subtitle="Simulated data, clearly labelled as demo">
             <Button variant={backendDown ? "primary" : "secondary"} icon="layers" onClick={() => onDemo(tenantId || "acme")}>Explore in demo mode</Button>
           </Card>
-          {DEMO_ACCOUNTS[tenantId] && (
+          {!oidcEnabled() && DEMO_ACCOUNTS[tenantId] && (
             <Card title="Demo accounts" subtitle={<>Password <code>engagehub-demo</code>. Select one to fill the form.</>}>
               <ul className="eh-stack-sm" style={{ margin: 0, padding: 0, listStyle: "none" }}>
                 {DEMO_ACCOUNTS[tenantId].map(([role, address]) => (

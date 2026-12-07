@@ -1,6 +1,8 @@
 import { type FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Session, type Tenant } from "../api";
+import { oidcEnabled } from "../auth/oidc";
+import { SsoSignIn } from "../auth/SsoSignIn";
 import { Icon } from "../components/icons/Icon";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "../components/ui/Button";
@@ -15,10 +17,11 @@ export function portalForRole(role: string): Portal | undefined {
 }
 
 /**
- * The sign-in page of one site. It signs in against the real backend and accepts only that
- * site's kind of account; anyone else is pointed to their own site.
+ * The sign-in page of one site. With a sign-in service configured, the password is typed there
+ * and this page only accepts that site's kind of account. Otherwise it posts to /api/auth/login.
+ * Anyone signed in as the wrong kind of account is pointed to their own site.
  */
-export function PortalLogin({ portal, onLogin, onDemo }: { portal: Portal; onLogin: (session: Session) => void; onDemo?: () => void }) {
+export function PortalLogin({ portal, onLogin, onDemo, returnTo }: { portal: Portal; onLogin: (session: Session) => void; onDemo?: () => void; returnTo?: string }) {
   useDocumentTitle(`Sign in · ${portal.name}`);
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [tenantId, setTenantId] = useState("");
@@ -77,6 +80,11 @@ export function PortalLogin({ portal, onLogin, onDemo }: { portal: Portal; onLog
               Start it with <code>docker compose up --build -d</code>.{onDemo && " You can also try the chat in demo mode with simulated replies."}
             </Alert>
           )}
+          {oidcEnabled() ? (
+            <Card title={`Sign in to the ${portal.name}`} subtitle={<>Continues to the EngageHub sign-in service. The demo password there is <code>{MOCK_PASSWORD}</code>.</>}>
+              <SsoSignIn storageKey={portal.storageKey} returnTo={returnTo || portal.base} accounts={portal.accounts} listClassName="eh-stack-sm eh-portal-accounts" />
+            </Card>
+          ) : (
           <Card title={`Sign in to the ${portal.name}`} subtitle={portal.tagline}>
             <form className="eh-stack" onSubmit={submit}>
               <SelectField label="Business" value={tenantId} onChange={(e) => setTenantId(e.target.value)} required disabled={tenants.length === 0}>
@@ -94,11 +102,13 @@ export function PortalLogin({ portal, onLogin, onDemo }: { portal: Portal; onLog
               <Button type="submit" variant="primary" loading={busy} disabled={!tenantId}>Sign in</Button>
             </form>
           </Card>
+          )}
           {onDemo && (
             <Card title="No backend running?" subtitle="Simulated replies, clearly labelled as demo">
               <Button variant={backendDown ? "primary" : "secondary"} icon="layers" onClick={onDemo}>Try the chat in demo mode</Button>
             </Card>
           )}
+          {!oidcEnabled() && (
           <Card title="Mock accounts" subtitle={<>Business Acme Outdoors, password <code>{MOCK_PASSWORD}</code>. Select one to fill the form.</>}>
             <ul className="eh-stack-sm eh-portal-accounts">
               {portal.accounts.map((account) => (
@@ -109,6 +119,7 @@ export function PortalLogin({ portal, onLogin, onDemo }: { portal: Portal; onLog
               ))}
             </ul>
           </Card>
+          )}
         </div>
       </section>
     </div>

@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { useAuth } from "../../auth/AuthContext";
+import { oidcEnabled } from "../../auth/oidc";
 import { EmptyState, ErrorState, LoadingState } from "../../components/common/States";
 import { StatusBadge } from "../../components/status/StatusBadge";
 import { Alert } from "../../components/ui/Alert";
@@ -186,7 +187,13 @@ function AddAgent({ token, onClose, onSaved }: { token: string; onClose: () => v
     setError("");
     try {
       await staffApi.createAgent(token, { name, email, password, skills: skillsFrom(skills), maxConcurrent: Number(capacity) || 3 });
-      notify({ title: `${name} added`, description: "They can sign in to the Human Agent Workspace now.", tone: "success" });
+      notify({
+        title: `${name} added`,
+        description: oidcEnabled()
+          ? "Their EngageHub profile is ready. They can sign in once the same email exists in the sign-in service."
+          : "They can sign in to the Human Agent Workspace now.",
+        tone: "success",
+      });
       onSaved();
     } catch (e) {
       setError((e as Error).message);
@@ -202,6 +209,11 @@ function AddAgent({ token, onClose, onSaved }: { token: string; onClose: () => v
         <TextField label="Email (their sign-in)" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required maxLength={254} />
         <TextField label="Initial password" type="password" hint="At least 8 characters. Share it with the agent privately." value={password}
           onChange={(e) => setPassword(e.target.value)} required minLength={8} maxLength={128} autoComplete="new-password" />
+        {oidcEnabled() && (
+          <Alert tone="warning" title="Single sign-on">
+            This adds the agent to EngageHub only. They can sign in once the same email exists in the sign-in service.
+          </Alert>
+        )}
         <TextField label="Skills" hint="Comma separated" value={skills} onChange={(e) => setSkills(e.target.value)} />
         <TextField label="Capacity" type="number" min={1} max={20} hint="Conversations they can handle at the same time. The default is 3." value={capacity} onChange={(e) => setCapacity(e.target.value)} required />
         {error && <Alert tone="danger">{error}</Alert>}

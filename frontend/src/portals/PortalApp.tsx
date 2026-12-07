@@ -31,8 +31,9 @@ function PortalGate({ id, children, allowDemo }: { id: PortalId; children?: Reac
   const from = (location.state as { from?: string } | null)?.from;
 
   if (onLoginPage) {
-    if (session) return <Navigate to={from && from.startsWith(portal.base) ? from : portal.base} replace />;
-    return <PortalLogin portal={portal} onLogin={login} onDemo={allowDemo ? () => startDemo("acme") : undefined} />;
+    const returnTo = from && from.startsWith(portal.base) ? from : portal.base;
+    if (session) return <Navigate to={returnTo} replace />;
+    return <PortalLogin portal={portal} returnTo={returnTo} onLogin={login} onDemo={allowDemo ? () => startDemo("acme") : undefined} />;
   }
   if (!session) return <Navigate to={portal.loginPath} replace state={{ from: location.pathname }} />;
   if (!demo && !portal.roles.includes(session.user.role)) {

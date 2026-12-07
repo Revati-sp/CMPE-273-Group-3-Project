@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./auth/AuthContext";
+import { OAuthCallback } from "./auth/OAuthCallback";
 import { PlaceholderPage } from "./components/common/PlaceholderPage";
 import { AppShell } from "./components/layout/AppShell";
 import { ToastProvider } from "./components/ui/Toast";
@@ -26,6 +27,7 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<PortalHome />} />
+      <Route path="/oauth/callback" element={<OAuthCallback />} />
       <Route path="/customer/*" element={<PortalApp id="customer" allowDemo><CustomerSite /></PortalApp>} />
       <Route path="/human-agent/login" element={<PortalApp id="agent" />} />
       <Route path="/human-agent/dashboard/*" element={<PortalApp id="agent"><AgentSite /></PortalApp>} />

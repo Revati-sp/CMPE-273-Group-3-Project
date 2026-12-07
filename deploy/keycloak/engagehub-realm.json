@@ -1,0 +1,435 @@
+{
+  "realm": "engagehub",
+  "displayName": "EngageHub",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "rememberMe": false,
+  "bruteForceProtected": true,
+  "failureFactor": 30,
+  "accessTokenLifespan": 28800,
+  "ssoSessionIdleTimeout": 28800,
+  "ssoSessionMaxLifespan": 36000,
+  "accessCodeLifespan": 60,
+  "components": {
+    "org.keycloak.userprofile.UserProfileProvider": [
+      {
+        "providerId": "declarative-user-profile",
+        "subComponents": {},
+        "config": {
+          "kc.user.profile.config": [
+            "{\"attributes\": [{\"name\": \"username\", \"displayName\": \"Username\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"Email\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"First name\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"Last name\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"required\": {\"roles\": [\"user\"]}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"tenant_id\", \"displayName\": \"EngageHub tenant\", \"validations\": {\"length\": {\"max\": 64}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"role\", \"displayName\": \"EngageHub role\", \"validations\": {\"options\": {\"options\": [\"customer\", \"agent\", \"admin\"]}}, \"permissions\": {\"view\": [\"admin\"], \"edit\": [\"admin\"]}, \"multivalued\": false}]}"
+          ]
+        }
+      }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "engagehub-web",
+      "name": "EngageHub web app",
+      "description": "The React app: Authorization Code flow with PKCE (RFC 7636). A public client: it has no secret.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": false,
+      "rootUrl": "http://localhost:${GATEWAY_PORT}",
+      "redirectUris": [
+        "http://localhost:${GATEWAY_PORT}/oauth/callback",
+        "http://127.0.0.1:${GATEWAY_PORT}/oauth/callback",
+        "http://localhost:5173/oauth/callback",
+        "http://127.0.0.1:5173/oauth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:${GATEWAY_PORT}",
+        "http://127.0.0.1:${GATEWAY_PORT}",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:${GATEWAY_PORT}/*##http://127.0.0.1:${GATEWAY_PORT}/*##http://localhost:5173/*##http://127.0.0.1:5173/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "tenant_id",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "tenant_id",
+            "claim.name": "tenant_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "role",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "role",
+            "claim.name": "role",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "audience-engagehub-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "engagehub-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "engagehub-api",
+      "name": "EngageHub services",
+      "description": "Used only by the services to introspect access tokens (RFC 7662). It cannot sign anyone in.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${OIDC_API_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false
+    }
+  ],
+  "users": [
+    {
+      "id": "cust-acme-dana",
+      "username": "dana@acme.example",
+      "email": "dana@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Dana",
+      "lastName": "Whitfield",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "cust-acme-vic",
+      "username": "vic@acme.example",
+      "email": "vic@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Vic",
+      "lastName": "Sandoval",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "agent-acme-alice",
+      "username": "alice@acme.example",
+      "email": "alice@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Alice",
+      "lastName": "Morgan",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "agent"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "agent-acme-bob",
+      "username": "bob@acme.example",
+      "email": "bob@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Bob",
+      "lastName": "Reyes",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "agent"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "admin-acme",
+      "username": "admin@acme.example",
+      "email": "admin@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Acme",
+      "lastName": "Admin",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "admin"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "cust-acme-customer1",
+      "username": "customer1@acme.example",
+      "email": "customer1@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Customer",
+      "lastName": "One",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "cust-acme-customer2",
+      "username": "customer2@acme.example",
+      "email": "customer2@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Customer",
+      "lastName": "Two",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "admin-acme-supervisor",
+      "username": "supervisor@acme.example",
+      "email": "supervisor@acme.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Support",
+      "lastName": "Supervisor",
+      "attributes": {
+        "tenant_id": [
+          "acme"
+        ],
+        "role": [
+          "admin"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "cust-globex-sam",
+      "username": "sam@globex.example",
+      "email": "sam@globex.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Sam",
+      "lastName": "Lindqvist",
+      "attributes": {
+        "tenant_id": [
+          "globex"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "cust-globex-val",
+      "username": "val@globex.example",
+      "email": "val@globex.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Val",
+      "lastName": "Moreno",
+      "attributes": {
+        "tenant_id": [
+          "globex"
+        ],
+        "role": [
+          "customer"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "agent-globex-carol",
+      "username": "carol@globex.example",
+      "email": "carol@globex.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Carol",
+      "lastName": "Chen",
+      "attributes": {
+        "tenant_id": [
+          "globex"
+        ],
+        "role": [
+          "agent"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "agent-globex-dave",
+      "username": "dave@globex.example",
+      "email": "dave@globex.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Dave",
+      "lastName": "Okafor",
+      "attributes": {
+        "tenant_id": [
+          "globex"
+        ],
+        "role": [
+          "agent"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "id": "admin-globex",
+      "username": "admin@globex.example",
+      "email": "admin@globex.example",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Globex",
+      "lastName": "Admin",
+      "attributes": {
+        "tenant_id": [
+          "globex"
+        ],
+        "role": [
+          "admin"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "${DEMO_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    }
+  ]
+}

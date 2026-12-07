@@ -16,6 +16,8 @@ The backend has three roles: `customer`, `agent` and `admin`. Supervisors sign i
 
 Each site keeps its session in the browser tab's `sessionStorage` under its own key (`engagehub.portal.customer`, `engagehub.portal.agent`, `engagehub.portal.supervisor`). One browser can therefore show Customer One, Customer Two, Alice, Bob and the supervisor side by side, one per tab or browser profile.
 
+With Docker Compose, each sign-in page continues to Keycloak (Authorization Code with PKCE) instead of asking for a password itself. Keycloak asks again every time, so the next tab can be a different person. The same mock accounts are there, and the password is `engagehub-demo`. `POST /api/auth/login` is still how scripts sign in. A build without `VITE_OIDC_AUTHORITY` (the Kubernetes manifests, and `npm run dev` unless you set it) keeps the password form on the page. A marketing page before sign-in is not part of this; `/` is the site chooser.
+
 ## Customer site
 
 The customer site reuses the existing customer chat, with all its WebSocket, sequence, replay, handover and recovery behaviour unchanged. The page shows:

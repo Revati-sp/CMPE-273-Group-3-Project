@@ -148,7 +148,8 @@ A new area works the same way: add a route object, and it appears in the sidebar
 
 `AuthProvider` (`src/auth/AuthContext.tsx`) keeps the session in `sessionStorage`, as the app did before.
 
-- **Real backend:** sign in with `POST /api/auth/login` (or register). The JWT is sent on API calls and in the WebSocket's first frame. Demo accounts are listed on the sign-in screen, with the password `engagehub-demo`.
+- **Sign-in service (Docker Compose):** the sign-in pages send the browser to Keycloak with Authorization Code and PKCE (`src/auth/oidc.ts`). The password is typed on Keycloak's page, not in EngageHub. The access token is what API calls and the WebSocket's first frame send. Demo accounts are listed so the email can be pre-filled; the password on that page is `engagehub-demo`. Signing out also ends the Keycloak session. A build with `VITE_OIDC_AUTHORITY` unset does not do this.
+- **Password form:** used when no sign-in service is configured (the Kubernetes image, and `npm run dev` unless you set `VITE_OIDC_AUTHORITY=http://localhost:18081/realms/engagehub`). It posts to `POST /api/auth/login` (or register). That API stays available either way, which is how scripts and tests sign in. Accounts created there, or by a supervisor, are not copied into Keycloak.
 - **Demo mode:** "Explore in demo mode" signs in a fictional customer (Dana Whitfield) without a backend. The sign-in screen offers it prominently when it cannot reach the gateway. In demo mode:
   - the overview, sidebar, user menu and chat say "demo"
   - notifications, orders and products are sample data, labelled as such
@@ -193,7 +194,7 @@ The session version (the owner generation) comes from `GET /api/chat/live/{tenan
 
 | | Real backend | Demo mode |
 |---|---|---|
-| Sign in | Your EngageHub account | A fictional customer; no network |
+| Sign in | Keycloak, or the password form when no sign-in service is configured | A fictional customer; no network |
 | Chat connection | WebSocket to Chat Service through the gateway | The same `LiveChatClient` against `DemoChatServer` in the browser |
 | Replies, sequence numbers, pods, session version | From EngageHub | Simulated: canned replies, `demo-chat-pod-a/b/c` |
 | Labelling | Nothing extra | Demo banners, "Simulated" on every message, "Sample data" on orders and products |
@@ -207,6 +208,7 @@ The support chat, reply-stream replay demo, agent console and administration scr
 ## Tests
 
 `npm test` runs the following:
+- `src/auth/oidc.test.tsx`: PKCE, the authorization URL, callback state and role handling, and the sign-in page hiding its password form
 - `src/App.test.tsx`: navigation, breadcrumbs, placeholders, not found, top bar, tenant switch, responsive drawer, and the sign-in demo mode
 - `src/features/customer-chat/CustomerChatPage.test.tsx`: the chat against a scripted fake server (`src/test/fakeLiveServer.ts`), covering rendering, sending, sequence numbers, delivery states, reconnect and replay, recovery states, duplicate prevention, errors, and demo mode
 - `src/chat/live/*.test.ts`: the client protocol, and the client against the demo server

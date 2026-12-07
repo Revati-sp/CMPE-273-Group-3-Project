@@ -469,7 +469,7 @@ These rely on PostgreSQL keeping the log. They do not cover losing PostgreSQL it
 | `POST /dev/fake-replies?conversation_id=…` | Demo only (`ENABLE_DEV_ENDPOINTS=true`): publishes fake replies to Kafka. |
 | `WS /ws/customer/{id}` | The customer socket described above. |
 
-All endpoints need a customer JWT (`/api/auth/login`). Customers can only reach their own conversations; staff can read conversations in their own tenant.
+All endpoints need a customer JWT (`/api/auth/login`, or a Keycloak access token when the sign-in service is running). Customers can only reach their own conversations; staff can read conversations in their own tenant.
 
 ### Running locally
 
@@ -483,7 +483,8 @@ docker compose up --build -d
 | http://localhost:18080 | Choose a site: customer, human agent or supervisor ([docs/support-portals.md](docs/support-portals.md)) |
 | http://localhost:18080/customer | Customer site (`customer1@acme.example`, `customer2@acme.example`) |
 | http://localhost:18080/human-agent/login | Human-agent site (`alice@acme.example`, `bob@acme.example`) |
-| http://localhost:18080/supervisor | Supervisor console (`supervisor@acme.example`); all mock accounts use the password `engagehub-demo`. See also [docs/backend-fixes.md](docs/backend-fixes.md). |
+| http://localhost:18080/supervisor | Supervisor console (`supervisor@acme.example`). The password is typed at the sign-in service, not on this page. See also [docs/backend-fixes.md](docs/backend-fixes.md). |
+| http://localhost:18081 | Sign-in service (Keycloak, realm `engagehub`). Demo password `engagehub-demo`. First start takes a few minutes. |
 | http://localhost:18080/overview | Platform console (sign in as `dana@acme.example`, then open **Session recovery → Reply stream replay demo**, at `/classic/replay-demo`) |
 | ws://localhost:18080/ws/customer/conversation-123 | Customer WebSocket |
 | http://localhost:18080/api/chat/… | Chat Service REST API |

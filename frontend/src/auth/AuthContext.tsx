@@ -1,12 +1,14 @@
 /**
  * Who is signed in, and whether the app runs against the real backend or in demo mode.
  *
- * Real sessions come from POST /api/auth/login (src/views/Login.tsx) and are kept in
- * sessionStorage, as before. Demo mode needs no backend: it signs in a fictional customer and
- * every page that would talk to the backend uses clearly labelled simulated data instead.
+ * A real session comes from the sign-in service (Authorization Code + PKCE, src/auth/oidc.ts)
+ * or, when that is not configured, from POST /api/auth/login. Either way it is kept in
+ * sessionStorage. Demo mode needs no backend: it signs in a fictional customer and every page
+ * that would talk to the backend uses clearly labelled simulated data instead.
  */
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, type Session, type Tenant } from "../api";
+import { endSessionUrl, oidcEnabled } from "./oidc";
 
 export const STORAGE_KEY = "engagehub.session";
 
@@ -36,13 +38,22 @@ const AuthContext = createContext<AuthState | null>(null);
 interface Stored {
   session: Session;
   demo: boolean;
+  /** Set when the session came from the sign-in service, so signing out ends that session too. */
+  oidc?: boolean;
+  expiresAt?: number;
+  idToken?: string;
 }
 
 function load(key: string): Stored | null {
   try {
     const raw = JSON.parse(sessionStorage.getItem(key) ?? "null");
     if (!raw) return null;
-    return "session" in raw ? raw : { session: raw, demo: false }; // older builds stored the session alone
+    const stored: Stored = "session" in raw ? raw : { session: raw, demo: false }; // older builds stored the session alone
+    if (typeof stored.expiresAt === "number" && stored.expiresAt <= Date.now()) {
+      save(key, null);
+      return null;
+    }
+    return stored;
   } catch {
     return null;
   }
@@ -95,9 +106,13 @@ export function AuthProvider({ children, initial, storageKey = STORAGE_KEY }: { 
     setState(next);
   }, [storageKey]);
   const logout = useCallback(() => {
+    const current = state;
     save(storageKey, null);
     setState(null);
-  }, [storageKey]);
+    if (current?.oidc && current.idToken && oidcEnabled()) {
+      window.location.assign(endSessionUrl(current.idToken, `${window.location.origin}${window.location.pathname}`));
+    }
+  }, [state, storageKey]);
   const startDemo = useCallback((tenantId?: string) => {
     const next = { session: demoSession(tenantId), demo: true };
     save(storageKey, next);

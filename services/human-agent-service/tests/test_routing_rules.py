@@ -107,7 +107,10 @@ def test_when_both_agents_are_busy_new_conversations_wait_in_order(client):
     escalate(client, "c2")
     accept(client, "c2")
     for conv in ("c3", "c4", "c5"):
+        # Different conversations go to different Kafka partitions, so their relative order is
+        # only defined once each one is in the queue: wait for it before escalating the next.
         escalate(client, conv)
+        wait_for(lambda conv=conv: conv in entries(client))
     wait_for(lambda: len(queue(client)["waiting"]) == 3)
     waiting = queue(client)["waiting"]
     assert [e["conversation_id"] for e in waiting] == ["c3", "c4", "c5"]

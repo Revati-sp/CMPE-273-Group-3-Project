@@ -196,11 +196,23 @@ class TechnicalSupportAgent(VirtualAgent):
     display_name = "Technical Support"
 
     _GUIDES = (
-        (("won't turn on", "not turning on", "power"), "Hold the power button for 10 seconds, then charge for 30 minutes."),
-        (("wifi", "wi-fi", "network", "pair", "bluetooth"), "Forget the device in your settings, restart it, then pair again."),
-        (("password", "login", "log in", "sign in"), "Use 'Forgot password' on the sign-in page, and check your spam folder."),
+        (
+            ("won't turn on", "not turning on", "power"),
+            "Hold the power button for 10 seconds, then charge for 30 minutes.",
+        ),
+        (
+            ("wifi", "wi-fi", "network", "pair", "bluetooth"),
+            "Forget the device in your settings, restart it, then pair again.",
+        ),
+        (
+            ("password", "login", "log in", "sign in"),
+            "Use 'Forgot password' on the sign-in page, and check your spam folder.",
+        ),
         (("firmware", "update"), "Install the latest firmware from Settings > About > Update, on a full charge."),
-        (("error", "crash", "bug", "freez"), "Restart the device and install any updates. Note the error code if it returns."),
+        (
+            ("error", "crash", "bug", "freez"),
+            "Restart the device and install any updates. Note the error code if it returns.",
+        ),
     )  # fmt: skip
 
     async def respond(self, task: AgentTask) -> AgentReply:

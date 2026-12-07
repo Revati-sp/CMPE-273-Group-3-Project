@@ -71,6 +71,8 @@ class ServiceSettings(BaseSettings):
     offer_timeout_seconds: int = 30
     # A human agent is online while their dashboard refreshes this Redis heartbeat.
     human_agent_heartbeat_ttl_seconds: int = 60
+    # production_capacity_aware (default) or demo_fixed_order (Alice's assignment_order, then Bob's).
+    human_agent_assignment_strategy: str = "production_capacity_aware"
     queue_timeout_seconds: int = 900
     average_handle_seconds: int = 240
 
@@ -98,4 +100,12 @@ class ServiceSettings(BaseSettings):
     def _secret_is_strong(cls, value: str) -> str:
         if len(value) < 32:
             raise ValueError("JWT_SECRET must be at least 32 characters")
+        return value
+
+    @field_validator("human_agent_assignment_strategy")
+    @classmethod
+    def _assignment_strategy(cls, value: str) -> str:
+        allowed = {"production_capacity_aware", "demo_fixed_order"}
+        if value not in allowed:
+            raise ValueError(f"HUMAN_AGENT_ASSIGNMENT_STRATEGY must be one of: {', '.join(sorted(allowed))}")
         return value

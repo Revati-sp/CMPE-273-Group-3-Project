@@ -1,0 +1,171 @@
+Final verification: product migration, lint, PostgreSQL tests, capacity, live smoke test
+Branch ramya/scalable-human-agent-service. Recorded 2026-12-06 on the local Compose stack (Colima).
+
+1. PRODUCT SERVICE MIGRATION
+   Problem: product-service called create_all, which never alters an existing table. A products table
+   from an older build had no "visible" column, so the service crashed on start
+   (column "visible" of relation "products" does not exist) and Docker kept restarting it.
+   Fix: product-service now uses the repository's versioned migrations (rt.db.migrate), like
+   human-agent-service and chat-service.
+     services/product-service/migrations/0001_baseline.sql        CREATE TABLE IF NOT EXISTS (rendered from the models)
+     services/product-service/migrations/0002_upgrade_existing.sql
+         ALTER TABLE products ADD COLUMN IF NOT EXISTS visible BOOLEAN NOT NULL DEFAULT TRUE;
+         ALTER TABLE products ALTER COLUMN visible SET DEFAULT TRUE;   (an upgraded table matches a new one)
+         CREATE INDEX IF NOT EXISTS for the two tenant indexes
+     The Dockerfile copies the migrations directory to /srv/migrations.
+   Against the real Compose PostgreSQL (database eh_product), before: 12 products, no visible column,
+   no schema_migrations table, container restarting. After rebuilding only product-service:
+     migration applied 0001 baseline, migration applied 0002 upgrade_existing
+     schema_migrations: 0001 baseline, 0002 upgrade_existing
+     products.visible boolean NOT NULL DEFAULT true; ix_products_tenant_id present
+     the 12 existing rows were kept and are visible; the seed then added 2 hidden internal-kit rows
+     (acme-internal-kit, globex-internal-kit), as it always has. Container healthy.
+   Tests (services/product-service/tests/test_migrations_postgres.py, PostgreSQL only): a new database equals
+   the models; an old database without "visible" is upgraded in place, keeps its rows (visible = true) and a
+   row inserted without the value is visible; a second start applies nothing; three replicas starting
+   together apply each migration once.
+
+2. RUFF
+   services/virtual-agent-service/app/agents.py: the four E501 lines (the _GUIDES table) are wrapped over
+   several lines; every string is unchanged. virtual-agent-service tests: 51 passed.
+   ruff check .          All checks passed!
+   ruff format --check . 221 files already formatted
+
+3. POSTGRESQL TESTS (TEST_POSTGRES_URL=postgresql+asyncpg://engagehub@127.0.0.1:55493/eh_test, postgres:16-alpine)
+   Passed, failed, skipped per suite:
+     libs/common                 75 passed
+     agent-orchestrator          50 passed
+     analytics-service            7 passed
+     api-gateway                 10 passed
+     audit-service                5 passed
+     auth-service                14 passed
+     chat-service               296 passed, 1 skipped (was 36 skipped without PostgreSQL)
+     customer-service             5 passed
+     human-agent-service         82 passed, 0 skipped (the 4 PostgreSQL tests ran; 4 new capacity tests added)
+     notification-service        18 passed
+     order-service               15 passed
+     product-service             16 passed (3 are the new PostgreSQL migration tests)
+     session-service             20 passed
+     tenant-service               1 passed
+     virtual-agent-service       51 passed
+     backend total              665 passed, 1 skipped, 0 failed
+     repo-level tests/           19 passed, 4 skipped
+   The 1 chat-service skip is the SQLite variant of a PostgreSQL-only test (test_message_log.py:138).
+   The 4 repo-level skips are the live e2e failover tests (ENGAGEHUB_E2E=1). They pause and stop a Chat
+   Service container, so they were not run against the live stack.
+   Honest note: the first full chat-service run in this session showed 1 failure. I did not capture which test.
+   Four later full runs of the suite (and the final run) passed 296/296, so it was not reproduced.
+   Frontend: typecheck passed, eslint passed, 158 passed (15 files), 0 failed, 0 skipped;
+   production build passed (151 modules).
+
+4. CAPACITY TEST
+   a) PostgreSQL pytest, services/human-agent-service/tests/test_capacity_postgres.py (4 tests, all passed,
+      three consecutive runs). Agents are ordinary rows (pat, sam, zed); no production code names an agent.
+        - an agent with max_concurrent=3 receives three conversations; the fourth stays waiting; PostgreSQL
+          holds exactly three assigned rows; the fourth accept is 409; another available agent (sam) is offered
+          the fourth; no agent is over capacity; resolving one returns the agent to Available
+        - assignment is tenant-scoped: a globex agent with free slots is never offered an acme conversation,
+          and acme's agent never receives the globex one
+        - six escalations (each delivered twice) handled concurrently for a 3-slot agent produce exactly
+          three offers and three waiting entries, one entry per conversation
+        - two agents racing to accept one waiting conversation: one 200, one 409, one accepted row
+      Mutation check: allowing workload < capacity + 1 made three of these tests fail; the change was reverted.
+   b) Live, through the gateway against the running stack and PostgreSQL (16 of 16 passed):
+      Alice max_concurrent=3 and Bob max_concurrent=1 set through the supervisor API, then four real customer
+      escalations: three offered to Alice, the fourth waiting; the globex agent (available, 3 free slots) got
+      nothing; Alice accepted three (200), the fourth accept was 409 "agent is at capacity", Alice busy 3/3; the
+      fourth stayed waiting until Bob became available, then was offered to Bob; simultaneous accepts: Alice 409,
+      Bob's repeated accept 200 (an idempotent retry by the current owner, by design); eh_human has exactly one
+      accepted row per conversation; owners Alice 3, Bob 1. Cleanup resolved each as its assigned agent.
+      Capacities were restored afterwards.
+   Not proven: two live human-agent-service replicas. Only one container runs. The race tests use concurrent
+   requests and concurrent workers on one service instance against PostgreSQL's advisory and row locks.
+
+5. DEMO DATA CLEANUP
+   Resolved with the assigned agent's own token (resolve is agent-only; a supervisor token is refused):
+   Dana's conversation 3055e3ec was resolved as agent-acme-alice (HTTP 200). The human queue has no open entries.
+   Not changed: five idle virtual-agent conversations. They have no human assignee and the API has no call that
+   closes them, so they were left as they are rather than edited directly in the database.
+   The live agents' capacity is 3 each. That came from earlier demo setup on this volume, not from the seed
+   (the seed gives Alice, Bob, Carol and Dave 1).
+
+6. LIVE SMOKE TEST (docker compose up --build -d, then the script through the gateway on 127.0.0.1:18080)
+   28 passed, 0 failed:
+     logins (customer1, customer2, supervisor, alice, bob); Alice and Bob set Available;
+     virtual-agent tab: 8 agents, 8 online; human-agent tab; customer-queue tab;
+     product service serves 6 acme products and excludes the hidden internal kit;
+     customer WebSocket connects; virtual agent answers "Where is my order?";
+     session recovery: reconnect accepted; replay [1,2,3,4,5] in order with no duplicate sequence numbers,
+       equal to what the live socket saw; a message resent with the same client_message_id is committed once;
+     unsupported question (weather) -> told it is being transferred -> queue entry (unsupported_request);
+     explicit human request enters the queue; Alice and Bob each receive an offer and accept;
+     the agent WebSocket message reaches the customer; capacity after accepts 1/3 and 1/3;
+     supervisor reassign with capacity: HTTP 200; cleanup resolved as the assigned agents.
+   The "reassign refused at capacity" branch of the script did not run in this pass (the target had no load);
+   the 409 is covered by the PostgreSQL tests and by the live capacity scenario above (accept refused at capacity).
+   No Chat Service code (WebSocket sequencing, Redis session state, replay, handover, fencing, Kafka
+   contracts) was changed.
+
+7. KUBERNETES LIMITATION
+   The Kustomize overlay under deploy/k8s was never applied to a cluster for this work. No kind or Kubernetes
+   failover was run. evidence/kind-run.txt is an older recording (2026-12-01). The manifests are checked offline
+   (tests/test_k8s_scaling.py). Everything above ran on Docker Compose.
+
+8. DELIVERY GUARANTEE
+   Committed messages are recovered and replayed in order without duplicate committed records. Messages still in
+   transit before acknowledgment may need to be resent using the same client_message_id.
+
+--- live capacity run (raw output) ---
+PASS  starting point  Alice Morgan available 0/3; Bob Reyes available 0/3
+PASS  set agent-acme-alice max_concurrent=3  HTTP 200
+PASS  set agent-acme-bob max_concurrent=1  HTTP 200
+PASS  globex agent online with spare capacity  Carol Chen available 0/3; Dave Okafor offline 0/3
+PASS  three of four offered to the three-slot agent, the fourth waits  offered=['offered', 'offered', 'offered', 'waiting'] to ['agent-acme-alice']
+PASS  globex agent got nothing (tenant-scoped)  globex offers=0 waiting=0
+PASS  three accepts succeed  [200, 200, 200]
+PASS  fourth accept refused at capacity (409)  HTTP 409 {"detail":"agent is at capacity: finish a conversation first"}
+PASS  capacity not exceeded  Alice busy 3/3
+PASS  fourth conversation still waiting  status=waiting
+PASS  another available agent receives the waiting conversation  offered_to=agent-acme-bob
+PASS  simultaneous accepts: the other agent is refused, no second assignment  [200, 200, 409]; Alice -> 409
+PASS  PostgreSQL: exactly one accepted row per conversation  [1, 1, 1, 1] rows for 4 conversations
+PASS  every conversation has exactly one owner, none over capacity  {'agent-acme-alice': 3, 'agent-acme-bob': 1}; Alice Morgan 3/3; Bob Reyes 1/1
+PASS  cleanup resolved as assigned agents  resolve d59f3cb5 as agent-acme-alice: 200; resolve 99937c58 as agent-acme-bob: 200; resolve 05acaea8 as agent-acme-alice: 200; resolve 42c3d2ba as agent-acme-alice: 200
+PASS  restored  Alice Morgan available 0/3; Bob Reyes available 0/3
+
+16 passed, 0 failed
+
+--- live smoke run (raw output) ---
+PASS  login customer1@acme.example  role=customer
+PASS  login customer2@acme.example  role=customer
+PASS  login supervisor@acme.example  role=admin
+PASS  login alice@acme.example  role=agent
+PASS  login bob@acme.example  role=agent
+PASS  alice set Available  HTTP 200 {"id":"agent-acme-alice","status":"available"}
+PASS  bob set Available  HTTP 200 {"id":"agent-acme-bob","status":"available"}
+PASS  supervisor virtual-agent tab API  HTTP 200, 8 agents, 8 online
+PASS  supervisor human-agent tab API  Alice Morgan available 0/3; Bob Reyes available 0/3
+PASS  supervisor customer-queue API  HTTP 200, 9 conversations
+PASS  create conversation (customer1)  4a3cf8ac
+PASS  customer WebSocket connect  first frame type=connect
+PASS  virtual-agent response  Here are your recent orders:
+• ORD-1101: in_transit
+• ORD-1102: delivered
+Which one would 
+PASS  product service serves the catalogue  HTTP 200, 6 acme products, hidden internal kit excluded
+PASS  reconnect accepted by chat service  first frame type=reconnect
+PASS  replay in order, no duplicate sequence numbers  live saw [1, 2, 3, 4, 5], replay delivered [1, 2, 3, 4, 5]
+PASS  same client_message_id committed once  1 committed record(s) in replay
+PASS  unsupported question escalated (customer told)  That’s outside what our virtual assistants can help with. I’m transferring your conversation to a hu
+PASS  human queue entry created  status=offered reason=unsupported_request
+PASS  human queue entry (customer2 human request)  status=offered
+PASS  offer for conversation B  offered to Alice (status offered)
+PASS  Alice accepts conversation B  HTTP 200 {"conversation_id":"2d8d57dd-7a0a-41c9-9abe-f73e5c8de060","customer_id
+PASS  offer for conversation C  offered to Bob (status offered)
+PASS  Bob accepts conversation C  HTTP 200 {"conversation_id":"758eb445-a575-4252-ae63-66404117b024","customer_id
+PASS  agent WebSocket message reaches customer  Alice -> customer1
+PASS  capacity after accepts  Alice Morgan available load 1/3; Bob Reyes available load 1/3
+PASS  supervisor reassign with capacity  Alice -> Bob Reyes (load 1/3, status available): HTTP 200 {"conversation_id":"2d8d57dd-7a0a-41c9-9abe-f73e5c8de060","customer_id
+PASS  cleanup resolved as assigned agents  resolve 758eb445 as agent-acme-bob: 200; resolve 2d8d57dd as agent-acme-bob: 200
+
+28 passed, 0 failed

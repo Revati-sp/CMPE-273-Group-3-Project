@@ -7,7 +7,7 @@ import { Button } from "../../components/ui/Button";
 import { TextField } from "../../components/ui/Field";
 import { Modal } from "../../components/ui/Modal";
 import { useToast } from "../../components/ui/Toast";
-import { AGENT_STATUS_LABEL, humanize, type HumanAgent, relativeTime, staffApi } from "../shared/staffApi";
+import { AGENT_STATUS_LABEL, agentLimit, agentLoad, humanize, type HumanAgent, relativeTime, staffApi } from "../shared/staffApi";
 import { usePolling } from "../shared/usePolling";
 import { KpiStrip, TabHeading, useCustomerNames } from "./shared";
 
@@ -69,8 +69,8 @@ export function HumanAgentsTab() {
             ]}
           />
           <Alert tone="info">
-            Status is set by each agent and changes automatically: accepting a conversation makes an agent Busy, and resolving or transferring it makes
-            them Available again. Supervisors cannot change it.
+            Status is set by each agent. They become Busy only when their open conversations fill their capacity, and Available again once a slot frees.
+            Supervisors cannot change status.
           </Alert>
           {list.length === 0 ? (
             <EmptyState icon="headset" title="No human agents yet" action={<Button onClick={() => setAdding(true)}>Add human agent</Button>} />
@@ -91,7 +91,7 @@ export function HumanAgentsTab() {
                     ) : (
                       <StatusBadge tone={STATUS_TONE[agent.status] ?? "neutral"}>{AGENT_STATUS_LABEL[agent.status] ?? agent.status}</StatusBadge>
                     )}
-                    <StatusBadge tone="neutral" dot={false}>Workload {agent.current_conversation ? 1 : 0} of 1</StatusBadge>
+                    <StatusBadge tone="neutral" dot={false}>Workload {agentLoad(agent)} of {agentLimit(agent)}</StatusBadge>
                   </div>
                   <dl className="eh-kv">
                     <dt>Current conversation</dt>
@@ -136,6 +136,7 @@ function EditAgent({ token, agent, onClose, onSaved }: { token: string; agent: H
   const [name, setName] = useState(agent.name);
   const [email, setEmail] = useState(agent.email ?? "");
   const [skills, setSkills] = useState((agent.skills ?? []).join(", "));
+  const [capacity, setCapacity] = useState(String(agentLimit(agent)));
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -143,7 +144,7 @@ function EditAgent({ token, agent, onClose, onSaved }: { token: string; agent: H
     event.preventDefault();
     setSaving(true);
     try {
-      await staffApi.updateAgent(token, agent.id, { name, email, skills: skillsFrom(skills) });
+      await staffApi.updateAgent(token, agent.id, { name, email, skills: skillsFrom(skills), max_concurrent: Number(capacity) });
       onSaved();
     } catch (e) {
       setError((e as Error).message);
@@ -158,6 +159,7 @@ function EditAgent({ token, agent, onClose, onSaved }: { token: string; agent: H
         <TextField label="Name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={128} />
         <TextField label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={254} />
         <TextField label="Skills" hint="Comma separated, for example orders, returns, billing" value={skills} onChange={(e) => setSkills(e.target.value)} />
+        <TextField label="Capacity" type="number" min={1} max={20} hint="How many conversations this agent can hold at once" value={capacity} onChange={(e) => setCapacity(e.target.value)} required />
         {error && <Alert tone="danger">{error}</Alert>}
         <div className="eh-row">
           <Button type="submit" variant="primary" loading={saving}>Save</Button>
@@ -173,6 +175,7 @@ function AddAgent({ token, onClose, onSaved }: { token: string; onClose: () => v
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [skills, setSkills] = useState("orders, returns");
+  const [capacity, setCapacity] = useState("3");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const { notify } = useToast();
@@ -182,7 +185,7 @@ function AddAgent({ token, onClose, onSaved }: { token: string; onClose: () => v
     setSaving(true);
     setError("");
     try {
-      await staffApi.createAgent(token, { name, email, password, skills: skillsFrom(skills) });
+      await staffApi.createAgent(token, { name, email, password, skills: skillsFrom(skills), maxConcurrent: Number(capacity) || 3 });
       notify({ title: `${name} added`, description: "They can sign in to the Human Agent Workspace now.", tone: "success" });
       onSaved();
     } catch (e) {
@@ -200,6 +203,7 @@ function AddAgent({ token, onClose, onSaved }: { token: string; onClose: () => v
         <TextField label="Initial password" type="password" hint="At least 8 characters. Share it with the agent privately." value={password}
           onChange={(e) => setPassword(e.target.value)} required minLength={8} maxLength={128} autoComplete="new-password" />
         <TextField label="Skills" hint="Comma separated" value={skills} onChange={(e) => setSkills(e.target.value)} />
+        <TextField label="Capacity" type="number" min={1} max={20} hint="Conversations they can handle at the same time. The default is 3." value={capacity} onChange={(e) => setCapacity(e.target.value)} required />
         {error && <Alert tone="danger">{error}</Alert>}
         <div className="eh-row">
           <Button type="submit" variant="primary" loading={saving}>Add agent</Button>

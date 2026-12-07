@@ -1,0 +1,65 @@
+# Human-agent capacity and assignment, PostgreSQL 16 (temporary container, 127.0.0.1:55493)
+# Branch: ramya/scalable-human-agent-service
+# TEST_POSTGRES_URL=postgresql+asyncpg://engagehub@127.0.0.1:55493/eh_test
+#
+# Proves: demo_fixed_order offers Alice before Bob; production respects max_concurrent
+# for Alice, Bob, Carol, and David; two in-process workers cannot enqueue or accept
+# the same conversation twice (advisory lock and row lock). This is not two live replicas.
+# Kubernetes manifests were not applied.
+
+============================= test session starts ==============================
+platform darwin -- Python 3.13.1, pytest-9.2.0, pluggy-1.7.0 -- /Users/ramyag/Desktop/CMPE-273-Group-3-Project/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/ramyag/Desktop/CMPE-273-Group-3-Project
+configfile: pyproject.toml
+plugins: anyio-4.16.0, asyncio-1.4.1.post1
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collecting ... collected 39 items
+
+tests/test_scalable_agents.py::test_demo_order_tries_the_lower_assignment_order_before_whoever_logged_in_first PASSED [  2%]
+tests/test_scalable_agents.py::test_production_stops_at_capacity_and_then_uses_the_next_least_loaded_agent PASSED [  5%]
+tests/test_scalable_agents.py::test_demo_strategy_offers_alice_before_bob_when_bob_came_online_first PASSED [  7%]
+tests/test_scalable_agents.py::test_new_agents_keep_their_capacity_and_production_does_not_overfill_them PASSED [ 10%]
+tests/test_scalable_agents.py::test_two_workers_cannot_create_two_assignments_on_postgresql PASSED [ 12%]
+tests/test_routing_rules.py::test_with_an_empty_queue_both_agents_stay_available PASSED [ 15%]
+tests/test_routing_rules.py::test_a_new_conversation_is_offered_to_one_available_agent_who_must_accept PASSED [ 17%]
+tests/test_routing_rules.py::test_when_one_agent_is_busy_the_next_conversation_goes_to_the_other PASSED [ 20%]
+tests/test_routing_rules.py::test_an_open_offer_also_counts_as_work PASSED [ 23%]
+tests/test_routing_rules.py::test_when_both_agents_are_busy_new_conversations_wait_in_order PASSED [ 25%]
+tests/test_routing_rules.py::test_when_both_agents_are_unavailable_conversations_wait_and_the_customer_is_told PASSED [ 28%]
+tests/test_routing_rules.py::test_resolving_frees_the_agent_and_the_next_waiting_customer_is_offered PASSED [ 30%]
+tests/test_routing_rules.py::test_transferring_back_to_the_virtual_agents_frees_the_agent PASSED [ 33%]
+tests/test_routing_rules.py::test_a_transfer_only_goes_to_a_free_agent PASSED [ 35%]
+tests/test_routing_rules.py::test_an_agent_who_is_chatting_cannot_become_available PASSED [ 38%]
+tests/test_routing_rules.py::test_two_agents_cannot_accept_the_same_conversation PASSED [ 41%]
+tests/test_routing_rules.py::test_an_offer_for_one_agent_cannot_be_taken_by_the_other PASSED [ 43%]
+tests/test_routing_rules.py::test_a_rejected_conversation_is_requeued_and_offered_to_the_other_agent PASSED [ 46%]
+tests/test_routing_rules.py::test_a_redelivered_handoff_does_not_create_a_second_queue_entry PASSED [ 48%]
+tests/test_routing_rules.py::test_the_workflow_publishes_named_events_with_idempotency_keys PASSED [ 51%]
+tests/test_routing_rules.py::test_tenant_isolation PASSED                [ 53%]
+tests/test_routing_rules.py::test_supervisor_adds_edits_and_disables_agents PASSED [ 56%]
+tests/test_routing_rules.py::test_supervisor_cannot_disable_an_agent_in_a_conversation_or_set_their_status PASSED [ 58%]
+tests/test_routing_rules.py::test_supervisor_sees_each_agents_current_conversation_and_counts PASSED [ 61%]
+tests/test_routing_rules.py::test_supervisor_reassign_moves_the_busy_state PASSED [ 64%]
+tests/test_routing_rules.py::test_an_agent_without_a_heartbeat_is_offline_and_not_offered_work PASSED [ 66%]
+tests/test_routing_rules.py::test_the_agent_who_logged_in_first_is_offered_first PASSED [ 69%]
+tests/test_routing_rules.py::test_with_equal_login_times_alice_comes_before_bob PASSED [ 71%]
+tests/test_routing_rules.py::test_unavailable_is_the_agents_choice_and_offline_is_an_alias PASSED [ 74%]
+tests/test_routing_rules.py::test_accept_reject_transfer_and_resolve_are_idempotent PASSED [ 76%]
+tests/test_routing_rules.py::test_a_second_escalation_of_a_queued_conversation_is_not_queued_twice PASSED [ 79%]
+tests/test_routing_rules.py::test_assignments_and_status_changes_are_recorded PASSED [ 82%]
+tests/test_routing_rules.py::test_the_status_change_event_carries_the_conversation PASSED [ 84%]
+tests/test_routing_rules.py::test_the_queue_position_is_written_to_the_session_snapshot PASSED [ 87%]
+tests/test_routing_rules.py::test_an_agent_lists_their_own_conversations_and_a_supervisor_any PASSED [ 89%]
+tests/test_routing_rules.py::test_a_conversations_assignment_history_is_readable PASSED [ 92%]
+tests/test_migrations_postgres.py::test_a_new_database_gets_exactly_the_models_schema PASSED [ 94%]
+tests/test_migrations_postgres.py::test_a_database_from_an_older_build_is_upgraded_in_place PASSED [ 97%]
+tests/test_migrations_postgres.py::test_replicas_starting_together_apply_each_migration_once PASSED [100%]
+
+=============================== warnings summary ===============================
+../../.venv/lib/python3.13/site-packages/fastapi/testclient.py:1
+  /Users/ramyag/Desktop/CMPE-273-Group-3-Project/.venv/lib/python3.13/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 39 passed, 1 warning in 27.69s ========================

@@ -304,14 +304,18 @@ def test_pick_agent_takes_whoever_came_online_first_then_the_assignment_order():
     assert pick_agent(spanish, [alice, bob], {}, {"alice": T0, "bob": T0}).id == "alice"
 
 
-def test_pick_agent_needs_an_online_available_enabled_idle_agent():
+def test_pick_agent_needs_an_online_available_enabled_agent_under_capacity():
     online = {"a": T0}
     assert pick_agent(entry(), [agent("a")], {}, online).id == "a"
     assert pick_agent(entry(), [agent("a")], {}, {}) is None  # no heartbeat: offline
     assert pick_agent(entry(), [agent("a", status="busy")], {}, online) is None
     assert pick_agent(entry(), [agent("a", status="unavailable")], {}, online) is None
     assert pick_agent(entry(), [agent("a", enabled=False)], {}, online) is None
-    assert pick_agent(entry(), [agent("a")], {"a": 1}, online) is None  # one conversation at a time
+    assert pick_agent(entry(), [agent("a")], {"a": 1}, online) is None  # capacity 1 is full
+    room = agent("a")
+    room.max_concurrent = 2
+    assert pick_agent(entry(), [room], {"a": 1}, online).id == "a"
+    assert pick_agent(entry(), [room], {"a": 2}, online) is None
     assert pick_agent(entry(rejected_by=["a"]), [agent("a")], {}, online) is None
     other = agent("x")
     other.tenant_id = "globex"
@@ -319,7 +323,9 @@ def test_pick_agent_needs_an_online_available_enabled_idle_agent():
 
 
 def test_wait_estimate_scales_with_capacity():
-    # Each available agent takes one conversation at a time.
+    # Free slots, not a headcount: one agent can hold 3, the other has the default of 1.
     available = [SimpleNamespace(status="available", max_concurrent=3), SimpleNamespace(status="available")]
-    assert estimate_wait_seconds(3, available, 240) == 360
+    assert estimate_wait_seconds(3, available, 240) == 180
     assert estimate_wait_seconds(3, [], 240) == 720
+    loaded = [SimpleNamespace(id="a", status="available", max_concurrent=3)]
+    assert estimate_wait_seconds(2, loaded, 240, {"a": 2}) == 480

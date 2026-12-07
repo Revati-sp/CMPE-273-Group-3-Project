@@ -1,5 +1,7 @@
 """Product service: per-tenant catalogue, search and recommendations."""
 
+from pathlib import Path
+
 from engagehub_common.auth import ROLE_ADMIN, ROLE_AGENT, Principal, get_principal, require_roles
 from engagehub_common.commerce import PRODUCT_EVENTS, commerce_event
 from engagehub_common.config import ServiceSettings
@@ -425,11 +427,14 @@ async def update_inventory(
         return _public(product)
 
 
+MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+
+
 def create_app(runtime: Runtime | None = None) -> FastAPI:
     settings = ServiceSettings(service_name="product-service")
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
-        await rt.db.create_schema(Base)
+        await rt.db.migrate(MIGRATIONS, Base)  # versioned SQL on PostgreSQL; the models on SQLite
         consumer = CatalogConsumer(rt)
         app.state.consumer = consumer
         rt.add_consumer([COMMERCE_EVENTS], GROUP, consumer.handle_event, dedupe=False)

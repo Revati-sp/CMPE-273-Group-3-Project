@@ -45,7 +45,7 @@ export function PortalHome() {
   return (
     <div className="eh-portal-home">
       <header className="eh-product__bar">
-        <Logo tagline />
+        <Logo tagline tone="dark" />
         <Link to="/customer" className="eh-btn eh-btn--primary">Open the customer desk</Link>
       </header>
       <main>

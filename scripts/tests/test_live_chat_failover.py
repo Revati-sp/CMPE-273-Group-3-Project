@@ -104,11 +104,25 @@ def test_compose_fault_commands(mode, inject, heal):
 
 
 def test_compose_targets_come_from_docker_inspect():
+    networks = {"engagehub_default": {"Aliases": ["engagehub-chat-service-2", "chat-service"]}}
     inspect = json.dumps([{"Name": "/engagehub-chat-service-2", "Config": {"Hostname": "9b8c"},
-                           "NetworkSettings": {"Networks": {"engagehub_default": {}}}}])  # fmt: skip
+                           "NetworkSettings": {"Networks": networks}}])  # fmt: skip
     runner = Recorder({"docker compose ps": "abc", "docker inspect": inspect})
     [target] = demo.ComposeFaults("pause", runner=runner).targets()
-    assert target == demo.Target("engagehub-chat-service-2", "9b8c", ["engagehub_default"])
+    assert target == demo.Target(
+        "engagehub-chat-service-2", "9b8c", ["engagehub_default"],
+        {"engagehub_default": ["engagehub-chat-service-2", "chat-service"]},
+    )  # fmt: skip
+
+
+def test_healing_a_partition_restores_the_dns_aliases():
+    """Without --alias the gateway can no longer resolve "chat-service" to the healed replica."""
+    target = demo.Target("engagehub-chat-service-1", "3f2a", ["engagehub_default"],
+                         {"engagehub_default": ["engagehub-chat-service-1", "chat-service"]})  # fmt: skip
+    assert demo.ComposeFaults("partition", runner=Recorder()).heal_commands(target) == [[
+        "docker", "network", "connect", "--alias", "engagehub-chat-service-1", "--alias", "chat-service",
+        "engagehub_default", "engagehub-chat-service-1",
+    ]]  # fmt: skip
 
 
 def test_kubernetes_isolation_applies_a_deny_all_policy_and_removes_it():

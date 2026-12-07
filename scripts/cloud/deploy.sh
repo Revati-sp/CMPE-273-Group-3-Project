@@ -50,7 +50,7 @@ DEMO_PASSWORD=engagehub-demo
 SEED_DEMO_DATA=true
 EOF
 fi
-export COMPOSE_PARALLEL_LIMIT=2
+export COMPOSE_PARALLEL_LIMIT=1
 sudo docker compose -f docker-compose.yml -f docker-compose.cloud.yml up -d --build
 REMOTE
 

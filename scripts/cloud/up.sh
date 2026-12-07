@@ -8,8 +8,10 @@ REGION=us-east-2
 NAME=engagehub-demo
 KEY_NAME=engagehub-demo
 KEY_PATH="${HOME}/.ssh/engagehub-demo"
-TYPE=t3.xlarge
-ROOT_GB=60
+# This free plan rejects every type that is not free-tier eligible.
+# m7i-flex.large is the largest of those: 2 vCPU and 8 GiB.
+TYPE=m7i-flex.large
+ROOT_GB=30
 
 export AWS_DEFAULT_REGION="$REGION"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

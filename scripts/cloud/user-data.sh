@@ -2,7 +2,7 @@
 # First boot of the demo machine. Installs Docker and a little swap so image
 # builds do not get killed when RAM spikes.
 set -euxo pipefail
-fallocate -l 4G /swapfile
+fallocate -l 8G /swapfile
 chmod 600 /swapfile
 mkswap /swapfile
 swapon /swapfile

@@ -81,3 +81,20 @@ def test_older_snapshot_records_without_the_new_fields_still_parse():
     )
     snapshot = LiveSessionSnapshot.parse(old)
     assert snapshot.queue_position == 0 and snapshot.current_agent_type == ""
+
+
+def test_supervisors_see_this_tenants_handovers_and_live_sessions(pods):  # noqa: F811
+    from tests.test_chaos_recovery import (
+        test_a_stopped_pod_releases_the_session_and_the_reconnect_is_immediate as handover,
+    )
+
+    handover(pods)  # a real handover from pod-1 to pod-2
+    supervisor = auth_headers(subject="admin-acme-supervisor", role="admin", tenant=TENANT)
+    stats = pods["pod-2"].get("/live/stats", headers=supervisor).json()
+    assert stats["handovers"]["total"] >= 1
+    assert stats["handovers"]["by_state"].get("handover_completed", 0) >= 1
+    assert stats["handovers"]["recent"][0]["to_pod"] == "pod-2"
+    assert stats["this_pod"]["pod"] == "pod-2" and stats["this_pod"]["live_sessions"] >= 0
+    globex = auth_headers(subject="admin-globex", role="admin", tenant="globex")
+    assert pods["pod-2"].get("/live/stats", headers=globex).json()["handovers"]["total"] == 0
+    assert pods["pod-2"].get("/live/stats", headers=auth_headers(**ALICE)).status_code == 403

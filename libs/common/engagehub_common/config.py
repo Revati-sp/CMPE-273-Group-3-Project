@@ -39,6 +39,8 @@ class ServiceSettings(BaseSettings):
     customer_service_url: str = "http://customer-service:8000"
     session_service_url: str = "http://session-service:8000"
     tenant_service_url: str = "http://tenant-service:8000"
+    agent_orchestrator_url: str = "http://agent-orchestrator:8000"
+    chat_service_url: str = "http://chat-service:8000"
     demo_password: str = "engagehub-demo"
 
     agent_type: str = ""  # virtual-agent-service: which specialised agent this worker runs

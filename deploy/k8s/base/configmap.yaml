@@ -22,3 +22,5 @@ data:
   ORDER_SERVICE_URL: http://order-service:8000
   CUSTOMER_SERVICE_URL: http://customer-service:8000
   TENANT_SERVICE_URL: http://tenant-service:8000
+  AGENT_ORCHESTRATOR_URL: http://agent-orchestrator:8000
+  CHAT_SERVICE_URL: http://chat-service:8000

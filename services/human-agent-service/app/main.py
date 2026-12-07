@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 
 from app.models import Base, HumanAgent, InternalNote
 from app.service import QueueService
+from app.supervisor import router as supervisor_router
 
 router = APIRouter()
 agent_only = require_roles(ROLE_AGENT)
@@ -354,4 +355,5 @@ def create_app(runtime: Runtime | None = None, history=None, http: httpx.AsyncCl
         "EngageHub Human Agent Service", settings, runtime=runtime, kafka=True, redis=True, db=True, setup=setup
     )
     app.include_router(router)
+    app.include_router(supervisor_router)
     return app

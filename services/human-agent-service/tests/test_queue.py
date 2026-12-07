@@ -28,7 +28,27 @@ class NoHistory:
         return False
 
 
+VIRTUAL_AGENTS = {
+    "agents": [
+        {"agent_type": t, "online": t != "billing", "health": "healthy" if t != "billing" else "offline",
+         "active_conversations": 1 if t == "order_tracking" else 0, "completed": 3 if t == "order_tracking" else 0,
+         "failed": 0, "escalations": 1 if t == "supervisor" else 0}
+        for t in ("product_advisor", "order_tracking", "returns_refunds", "billing", "technical_support", "faq",
+                  "complaint_management", "supervisor")
+    ]
+}  # fmt: skip
+
+
 def context_backend(request: httpx.Request) -> httpx.Response:
+    if request.url.path.endswith("/agents/status"):
+        return httpx.Response(200, json=VIRTUAL_AGENTS)
+    if request.url.path.endswith("/live/stats"):
+        return httpx.Response(200, json={"handovers": {"total": 2, "by_state": {"handover_completed": 2}}})
+    if request.url.path == "/conversations":
+        return httpx.Response(200, json=[
+            {"id": "c1", "customer_id": "cust-1", "workflow_state": "waiting_human"},
+            {"id": "c9", "customer_id": "cust-9", "workflow_state": "virtual"},
+        ])  # fmt: skip
     if "/customers/" in request.url.path:
         return httpx.Response(200, json={"id": "cust-1", "tier": "vip"})
     if request.url.path.endswith("/orders"):

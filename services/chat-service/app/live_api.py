@@ -6,9 +6,10 @@ import asyncio
 import contextlib
 import logging
 import time
+from datetime import UTC, datetime, timedelta
 
+from engagehub_common.auth import ROLE_ADMIN, Principal, TokenError, get_principal, verify_token
 from engagehub_common.auth import ROLE_CUSTOMER as PRINCIPAL_CUSTOMER
-from engagehub_common.auth import Principal, TokenError, get_principal, verify_token
 from engagehub_common.events import new_id
 from engagehub_common.logging_setup import bind_event_context
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -99,6 +100,30 @@ async def conversation_events(
         "after_sequence": after_sequence,
         "contiguous_through": after_sequence + len(contiguous(events, after_sequence)),
         "events": [{**e.model_dump(mode="json"), "idempotency_key": e.idempotency_key} for e in events],
+    }
+
+
+@router.get("/live/stats")
+async def live_stats(
+    request: Request, hours: int = Query(default=24, ge=1, le=24 * 30), principal: Principal = Depends(get_principal)
+) -> dict:
+    """Session recovery statistics for the supervisor: this tenant's handovers (from the durable
+    handover log, all pods) and the live connections on the pod that answers (pod-local)."""
+    if principal.role != ROLE_ADMIN:
+        raise HTTPException(403, "supervisors only")
+    state = request.app.state
+    since = datetime.now(UTC) - timedelta(hours=hours)
+    handovers = await state.handover_log.stats(principal.tenant_id, since)
+    entries = [e for e in state.live_connections.entries if e.session.tenant_id == principal.tenant_id]
+    return {
+        "tenant_id": principal.tenant_id,
+        "window_hours": hours,
+        "handovers": handovers,
+        "this_pod": {
+            "pod": state.core.pod,
+            "live_sessions": len(entries),
+            "draining": state.live_connections.draining,
+        },
     }
 
 

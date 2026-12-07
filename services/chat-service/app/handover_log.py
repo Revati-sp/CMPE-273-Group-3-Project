@@ -69,3 +69,39 @@ class HandoverLog:
                 .order_by(HandoverRecord.to_generation)
             )
             return list(result.scalars())
+
+    async def stats(self, tenant_id: str, since) -> dict:
+        """Handovers of one tenant: totals by state and reason, recovery time, replayed messages."""
+        async with self.db.session() as session:
+            rows = list(
+                (
+                    await session.execute(
+                        select(HandoverRecord)
+                        .where(HandoverRecord.tenant_id == tenant_id, HandoverRecord.started_at >= since)
+                        .order_by(HandoverRecord.started_at.desc())
+                    )
+                ).scalars()
+            )
+        by_state: dict[str, int] = {}
+        by_reason: dict[str, int] = {}
+        durations = []
+        for row in rows:
+            by_state[row.state] = by_state.get(row.state, 0) + 1
+            by_reason[row.reason] = by_reason.get(row.reason, 0) + 1
+            if row.completed_at and row.started_at:
+                durations.append((row.completed_at - row.started_at).total_seconds())
+        return {
+            "total": len(rows),
+            "by_state": by_state,
+            "by_reason": by_reason,
+            "replayed_messages": sum(r.replayed_count or 0 for r in rows),
+            "average_recovery_seconds": round(sum(durations) / len(durations), 3) if durations else None,
+            "recent": [
+                {
+                    "conversation_id": r.conversation_id, "from_pod": r.from_pod, "to_pod": r.to_pod,
+                    "reason": r.reason, "state": r.state, "replayed_count": r.replayed_count,
+                    "started_at": r.started_at.isoformat() if r.started_at else None,
+                }
+                for r in rows[:10]
+            ],
+        }  # fmt: skip

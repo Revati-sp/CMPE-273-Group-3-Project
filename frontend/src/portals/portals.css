@@ -91,6 +91,35 @@
 .eh-portal-home__header { padding: var(--eh-space-5); }
 .eh-portal-home__main { max-width: 1100px; margin: 0 auto; padding: 0 var(--eh-space-5) var(--eh-space-7); }
 .eh-portal-home__title { font-size: 32px; color: var(--eh-navy); margin: var(--eh-space-4) 0 var(--eh-space-2); }
+.eh-portal-home__title--next { font-size: 26px; margin-top: var(--eh-space-6); }
+.eh-preview {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.1fr);
+  gap: var(--eh-space-5);
+  margin: 0 0 var(--eh-space-2);
+  padding: var(--eh-space-5);
+  border-radius: var(--eh-radius-lg);
+  background: var(--eh-white);
+  border: 1px solid var(--eh-line);
+  box-shadow: var(--eh-shadow);
+}
+.eh-preview h2 { margin: 0 0 var(--eh-space-2); color: var(--eh-navy); font-size: var(--eh-text-lg); }
+.eh-preview p { margin: 0 0 var(--eh-space-3); color: var(--eh-slate); }
+.eh-preview__steps { margin: 0; padding-left: 1.2em; color: var(--eh-navy); }
+.eh-preview__steps li { margin: 0 0 var(--eh-space-2); }
+.eh-preview__chat {
+  list-style: none;
+  margin: 0;
+  padding: var(--eh-space-4);
+  border-radius: var(--eh-radius);
+  background: var(--eh-cream);
+  display: flex;
+  flex-direction: column;
+  gap: var(--eh-space-3);
+}
+.eh-preview__chat li { display: flex; flex-direction: column; gap: 2px; }
+.eh-preview__chat span { font-size: var(--eh-text-xs); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--eh-teal-700); }
+.eh-preview__chat p { margin: 0; color: var(--eh-navy); }
 .eh-portal-home__lead { color: var(--eh-slate); max-width: 720px; margin: 0 0 var(--eh-space-6); }
 .eh-portal-home__grid { list-style: none; padding: 0; margin: 0 0 var(--eh-space-5); display: grid; gap: var(--eh-space-4); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .eh-portal-card {
@@ -246,5 +275,6 @@
   .eh-portal-login__brand { margin-top: 0; }
   .eh-portal__main { padding: var(--eh-space-4); }
   .eh-va-card__stats { grid-template-columns: repeat(2, 1fr); }
+  .eh-preview { grid-template-columns: 1fr; }
   .eh-portal-home__title { font-size: 26px; }
 }

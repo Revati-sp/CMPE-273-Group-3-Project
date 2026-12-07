@@ -67,7 +67,8 @@ describe("site chooser", () => {
   it("links to the three separate sites", () => {
     stubFetch({ "tenant/tenants": TENANTS });
     renderApp("/");
-    expect(screen.getByRole("heading", { level: 1, name: "Choose your EngageHub site" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "One help desk for two stores." })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "A conversation, before you sign in" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Customer Support/ })).toHaveAttribute("href", "/customer");
     expect(screen.getByRole("link", { name: /Human Agent Workspace/ })).toHaveAttribute("href", "/human-agent/dashboard");
     expect(screen.getByRole("link", { name: /Supervisor Console/ })).toHaveAttribute("href", "/supervisor");

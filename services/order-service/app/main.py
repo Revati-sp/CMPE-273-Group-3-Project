@@ -12,7 +12,7 @@ from engagehub_common.service import Runtime, create_service_app, get_runtime
 from engagehub_common.topics import COMMERCE_EVENTS
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import JSON, DateTime, Float, String, UniqueConstraint, select
+from sqlalchemy import JSON, DateTime, Float, String, UniqueConstraint, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 router = APIRouter()
@@ -506,6 +506,13 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     async def setup(app: FastAPI, rt: Runtime) -> None:
         await rt.db.create_schema(Base)
+        # create_all never adds a column to a table that already exists. decision_note arrived
+        # after the first order database, and a missing column makes every return request fail.
+        if rt.db.dialect == "postgresql":
+            async with rt.db.engine.begin() as conn:
+                await conn.execute(text(
+                    "ALTER TABLE return_requests ADD COLUMN IF NOT EXISTS decision_note VARCHAR(512)"
+                ))
         consumer = CommerceConsumer(rt)
         app.state.consumer = consumer
         rt.add_consumer([COMMERCE_EVENTS], GROUP, consumer.handle_event, dedupe=False)

@@ -184,4 +184,22 @@ class DomainClient:
             tenant_id=tenant_id, customer_id=customer_id,
             headers={"Idempotency-Key": idempotency_key}, json={"reason": reason},
         )  # fmt: skip
-        return response.json() if response.status_code in (200, 201) else None
+        if response.status_code in (200, 201):
+            return response.json()
+        if response.status_code != 409:
+            return None
+        # One open return per order. Tell the customer about the one that is already there.
+        existing = await self._request(
+            self.orders, self._order_breaker, "GET", "/returns",
+            tenant_id=tenant_id, customer_id=customer_id,
+        )
+        if existing.status_code != 200:
+            return None
+        return next(
+            (
+                item
+                for item in existing.json()
+                if item.get("order_id") == order_id and item.get("status") not in ("rejected", "cancelled")
+            ),
+            None,
+        )

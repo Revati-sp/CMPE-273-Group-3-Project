@@ -57,6 +57,27 @@ async def test_where_is_order_1001_comes_back_delivered_from_the_fixture():
     assert reply.metadata["order_id"] == "ORD-1001"
 
 
+async def test_an_already_open_return_is_reported_instead_of_failing():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(409, json={"detail": "a return is already open for this order"})
+        return httpx.Response(200, json=[{
+            "id": "RET-3A85FF25", "order_id": "ORD-1001", "status": "open", "refund_amount": 189.0,
+        }])
+
+    client = DomainClient(
+        ServiceSettings(service_name="virtual-agent-service", jwt_secret="test-secret-test-secret-test-secret"),
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        created = await client.create_return("acme", "cust-acme-dana", "ORD-1001", "return it", "m1")
+    finally:
+        await _close(client)
+    assert created == {
+        "id": "RET-3A85FF25", "order_id": "ORD-1001", "status": "open", "refund_amount": 189.0,
+    }
+
+
 async def test_i_also_want_to_return_it_opens_the_fixture_order():
     client = _client()
     try:

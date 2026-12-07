@@ -966,6 +966,38 @@ class QueueService:
 
     touch = heartbeat  # older name
 
+    async def agent_conversations(self, tenant_id: str, agent_id: str, include_closed: bool) -> list[dict]:
+        async with self.db.session() as session:
+            agent = await session.get(HumanAgent, agent_id)
+            if agent is None or agent.tenant_id != tenant_id:
+                raise HTTPException(404, "agent not found")
+            query = select(QueueEntry).where(
+                QueueEntry.tenant_id == tenant_id,
+                (QueueEntry.assigned_to == agent_id) | (QueueEntry.offered_to == agent_id),
+            )
+            if not include_closed:
+                query = query.where(QueueEntry.status.in_(OPEN_STATES))
+            rows = await session.scalars(query.order_by(QueueEntry.enqueued_at.desc()).limit(200))
+            return [_entry_dict(e) for e in rows.all()]
+
+    async def assignment_history(self, tenant_id: str, conversation_id: str) -> list[dict]:
+        async with self.db.session() as session:
+            rows = await session.scalars(
+                select(AgentAssignment)
+                .where(AgentAssignment.tenant_id == tenant_id, AgentAssignment.conversation_id == conversation_id)
+                .order_by(AgentAssignment.created_at, AgentAssignment.id)
+            )
+            return [
+                {
+                    "action": r.action,
+                    "agent_id": r.agent_id,
+                    "actor_id": r.actor_id,
+                    "queue_entry_id": r.queue_entry_id,
+                    "at": _aware(r.created_at).isoformat(),
+                }
+                for r in rows.all()
+            ]
+
     # Supervisor
     async def overview(self, tenant_id: str) -> dict:
         """Every open queue entry of the tenant, with the agents' names: the supervisor's view."""

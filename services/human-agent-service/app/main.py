@@ -96,6 +96,25 @@ async def update_agent(
     return await q.update_agent(principal, agent_id, body.model_dump(exclude_none=True))
 
 
+@router.get("/agents/{agent_id}/conversations")
+async def agent_conversations(
+    agent_id: str, include_closed: bool = False, principal: Principal = Depends(staff), q: QueueService = Depends(queue)
+) -> list[dict]:
+    """The conversations offered to or owned by an agent. Agents see their own; supervisors any
+    agent of their tenant."""
+    if principal.role == ROLE_AGENT and principal.subject != agent_id:
+        raise HTTPException(403, "agents can only list their own conversations")
+    return await q.agent_conversations(principal.tenant_id, agent_id, include_closed)
+
+
+@router.get("/conversations/{conversation_id}/assignments")
+async def conversation_assignments(
+    conversation_id: str, principal: Principal = Depends(staff), q: QueueService = Depends(queue)
+) -> list[dict]:
+    """Every assignment step of the conversation: offered, accepted, rejected, transferred..."""
+    return await q.assignment_history(principal.tenant_id, conversation_id)
+
+
 @router.get("/agents/me")
 async def me(principal: Principal = Depends(agent_only), q: QueueService = Depends(queue)) -> dict:
     agent = await q.get_or_create_agent(principal)
@@ -103,7 +122,7 @@ async def me(principal: Principal = Depends(agent_only), q: QueueService = Depen
     return {
         "id": agent.id,
         "name": agent.name,
-        "status": agent.status,
+        "status": "unavailable" if agent.status == "offline" else agent.status,  # the agent's own choice
         "enabled": agent.enabled is not False,
         "languages": agent.languages,
         "skills": agent.skills,

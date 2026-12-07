@@ -435,3 +435,34 @@ def test_the_queue_position_is_written_to_the_session_snapshot(client):
     set_status(client, ALICE, "available")
     wait_for(lambda: client.portal.call(client.store.get, "acme", "c1").queue_state == "offered")
     assert client.portal.call(client.store.get, "acme", "c2").queue_position == 1
+
+
+def test_an_agent_lists_their_own_conversations_and_a_supervisor_any(client):
+    both_available(client)
+    escalate(client, "c1")
+    owner = accept(client, "c1")
+    mine = client.get(f"/agents/{owner}/conversations", headers=NAMES[owner])
+    assert [e["conversation_id"] for e in mine.json()] == ["c1"]
+    assert client.get(f"/agents/{owner}/conversations", headers=NAMES[other(owner)]).status_code == 403
+    assert client.get(f"/agents/{owner}/conversations", headers=SUPERVISOR).json()[0]["status"] == "assigned"
+    client.post("/conversations/c1/resolve", headers=NAMES[owner])
+    assert client.get(f"/agents/{owner}/conversations", headers=SUPERVISOR).json() == []
+    closed = client.get(f"/agents/{owner}/conversations?include_closed=true", headers=SUPERVISOR).json()
+    assert [e["status"] for e in closed] == ["resolved"]
+    globex = auth_headers(subject="admin-globex", role="admin", tenant="globex")
+    assert client.get(f"/agents/{owner}/conversations", headers=globex).status_code == 404
+
+
+def test_a_conversations_assignment_history_is_readable(client):
+    both_available(client)
+    escalate(client, "c1")
+    first = offered_to(client, "c1")
+    client.post("/queue/c1/reject", headers=NAMES[first])
+    second = offered_to(client, "c1")
+    client.post("/queue/c1/accept", headers=NAMES[second])
+    steps = [
+        (s["action"], s["agent_id"]) for s in client.get("/conversations/c1/assignments", headers=SUPERVISOR).json()
+    ]
+    assert steps == [("offered", first), ("rejected", first), ("offered", second), ("accepted", second)]
+    globex = auth_headers(subject="admin-globex", role="admin", tenant="globex")
+    assert client.get("/conversations/c1/assignments", headers=globex).json() == []
